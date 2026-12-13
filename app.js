@@ -161,6 +161,7 @@ async function desbloqueada() {
   try { if (navigator.storage?.persist) await navigator.storage.persist(); } catch (e) {}
   $('#avisoGuardar').innerHTML = !instalada && /iPhone|iPad/.test(navigator.userAgent) ? `<div class="aviso"><b>Instálala antes de guardar nada:</b> Compartir ⬆️ → «Añadir a pantalla de inicio». Si la usas solo desde Safari, el iPhone puede borrar los documentos tras unas semanas sin abrirla.</div>` : '';
   sincronizar(); window.addEventListener('online', sincronizar);
+  releerViejos().catch(e => console.warn('releer', e));
 }
 // Bloqueo automático: al volver tras 2 minutos fuera, pide el PIN otra vez.
 let salida = 0;
@@ -519,13 +520,25 @@ async function leerDocumento2(id, canvases, pdf) {
     if (texto.replace(/\s/g, '').length < 80) for (const c of canvases.slice(0, 6)) texto += '\n' + await Lector.leer(c);
     texto = texto.replace(/[ \t]+/g, ' ').trim().slice(0, 20000);
     const d = docs.find(x => x.id === id); if (!d) return;
-    const datos = { ...(d.datos || {}), ...extraerDatos(texto) };
+    const datos = { ...(d.datos || {}), ...extraerDatos(texto), leidoV: LECTOR_V };
     const cambios = { texto, datos, subido: false };
     if (d.tituloAuto && (datos.tipo || datos.especialidad)) { const t = [datos.tipo || 'documento', datos.especialidad].filter(Boolean).join(' de '); cambios.titulo = t[0].toUpperCase() + t.slice(1); cambios.tituloAuto = false; }
     await actualizarMeta(d, cambios);
     if (abierto && abierto.id === id && $('#pVer').classList.contains('on')) await abrirDoc(id); else pintar();
   } catch (e) { console.warn('lectura', e); }
   finally { leyendo--; pintarLectura(); sincronizar(); }
+}
+// Cuando mejora la lectura de fechas, repasa los documentos ya leídos (solo con su texto, sin volver a escanear).
+const LECTOR_V = 2;
+async function releerViejos() {
+  let n = 0;
+  for (const d of docs) {
+    if (!d.texto || d.datos?.leidoV >= LECTOR_V) continue;
+    const nuevos = extraerDatos(d.texto), datos = { ...(d.datos || {}), leidoV: LECTOR_V };
+    for (const k of ['proxima', 'proximaHora', 'fecha', 'tipo']) if (nuevos[k]) datos[k] = nuevos[k];
+    await actualizarMeta(d, { datos, subido: false }); n++;
+  }
+  if (n) { pintar(); sincronizar(); }
 }
 function pintarLectura() { $('#avisoLectura').innerHTML = leyendo ? '<div class="aviso">🔎 Leyendo el documento para sacar fechas y datos… (se hace en tu móvil)</div>' : ''; }
 async function leerPdf(file) {

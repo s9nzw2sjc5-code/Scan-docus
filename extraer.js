@@ -18,32 +18,69 @@ const sinTildes = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').
 const ESPECIALIDADES = ['traumatología', 'cardiología', 'dermatología', 'ginecología', 'obstetricia', 'oftalmología', 'otorrinolaringología', 'otorrino', 'neurología', 'aparato digestivo', 'digestivo',
   'endocrinología', 'urología', 'neumología', 'reumatología', 'psiquiatría', 'psicología', 'pediatría', 'oncología', 'hematología', 'nefrología', 'alergología', 'rehabilitación', 'fisioterapia',
   'medicina del trabajo', 'vigilancia de la salud', 'medicina general', 'medicina familiar', 'atención primaria', 'urgencias', 'radiología', 'odontología', 'dentista', 'cirugía', 'análisis clínicos', 'mamografía', 'ecografía', 'resonancia'];
-const TIPOS = [['citación', /citaci[oó]n|cita previa|cambio de cita|ha sido citad|su cita|datos de la cita/], ['analitica', /anal[ií]tica|hemograma|bioqu[ií]mica|an[aá]lisis cl[ií]nico/], ['informe', /informe/], ['receta', /receta|prescripci[oó]n|posolog[ií]a/],
+const TIPOS = [['citación', /citaci[oó]n|cita previa|cambio de cita|ha sido citad|su cita|datos de la cita|orden de cl[ií]nica|volante de cita|fecha de (la )?cita/], ['analitica', /anal[ií]tica|hemograma|bioqu[ií]mica|an[aá]lisis cl[ií]nico/], ['informe', /informe/], ['receta', /receta|prescripci[oó]n|posolog[ií]a/],
   ['justificante', /justificante|certifica/], ['prueba de imagen', /radiograf[ií]a|resonancia|ecograf[ií]a|tac\b|mamograf[ií]a/],
   ['factura', /factura|importe total|iva\b/], ['nómina', /n[oó]mina|salario base|devengos/], ['contrato', /contrato/], ['seguro', /p[oó]liza|aseguradora|seguro/]];
 
-function fechasEn(texto) {
-  const out = [], t = sinTildes(texto);
-  const re1 = /\b(\d{1,2})\s*[\/\-.]\s*(\d{1,2})\s*[\/\-.]\s*(\d{2,4})\b/g; let m;
-  while ((m = re1.exec(t))) { let [_, d, mo, a] = m; a = +a < 100 ? 2000 + +a : +a; out.push({ iso: iso(a, +mo, +d), pos: m.index }); }
-  const re2 = /\b(\d{1,2})\s+(?:de\s+)?(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre|ene|feb|mar|abr|may|jun|jul|ago|sept?|oct|nov|dic)\.?\s+(?:de\s+|del\s+)?(\d{4})\b/g;
-  while ((m = re2.exec(t))) out.push({ iso: iso(+m[3], MESES[m[2]], +m[1]), pos: m.index });
-  return out.filter(f => f.iso).sort((a, b) => a.pos - b.pos);
+// Corrige letras que el lector confunde con números dentro de algo con forma de fecha u hora (O→0, l/I/|→1, S→5, B→8).
+function arreglarDigitos(t) {
+  const fix = s => s.replace(/[Oo]/g, '0').replace(/[lI|!]/g, '1').replace(/S/g, '5').replace(/B/g, '8');
+  t = t.replace(/(?<![A-Za-z])[\dOolI|!SB]{1,2}\s?[\/\-.,]\s?[\dOolI|!SB]{1,2}\s?[\/\-.,]\s?[\dOolI|!SB]{2,4}(?![A-Za-z])/g, m => (m.match(/\d/g) || []).length >= 3 ? fix(m) : m);
+  return t.replace(/(?<![A-Za-z])[\dOolI|]{1,2}\s?[:h]\s?[\dOo]{2}(?![A-Za-z\d])/g, m => /\d/.test(m) ? fix(m) : m);
+}
+const NOMBRES_MES = 'enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre|ene|feb|mar|abr|may|jun|jul|ago|sept?|oct|nov|dic';
+function fechasEn(texto, hoy) {
+  const out = [], t = sinTildes(arreglarDigitos(String(texto || ''))); let m;
+  hoy = hoy || new Date().toISOString().slice(0, 10);
+  const anio = a => (+a < 100 ? 2000 + +a : +a);
+  // 12/01/2027 · 12-1-27 · 12.01.2027 · 12 / 01 / 2027 · 12,01,2027
+  const re1 = /(?<!\d)(\d{1,2})\s?([\/\-.,])\s?(\d{1,2})\s?\2\s?(\d{4}|\d{2})(?!\d)/g;
+  while ((m = re1.exec(t))) out.push({ iso: iso(anio(m[4]), +m[3], +m[1]), pos: m.index });
+  // 2027-01-12
+  const re0 = /(?<!\d)(20\d{2}|19\d{2})[\/\-.](\d{1,2})[\/\-.](\d{1,2})(?!\d)/g;
+  while ((m = re0.exec(t))) out.push({ iso: iso(+m[1], +m[2], +m[3]), pos: m.index });
+  // 12 de enero de 2027 · 12-ENE-2027 · 12 ene. 27 · 12/ene/2027
+  const re2 = new RegExp(`(?<!\\d)(\\d{1,2})\\s*(?:de\\s+|[\\/\\-.]\\s*)?(${NOMBRES_MES})\\.?\\s*(?:(?:\\s*,\\s*|\\s+de\\s+|\\s+del\\s+|\\s+)(\\d{4})|[\\/\\-.]\\s*(\\d{4}|\\d{2}))?(?![\\d])`, 'g');
+  while ((m = re2.exec(t))) {
+    if (!MESES[m[2]] || (m[2].length <= 4 && !/^\d{1,2}\s*(de\s+|[\/\-.]\s*)?[a-z]{3,4}\b/.test(m[0]))) continue;
+    const y = m[3] || m[4]; let a = y ? anio(y) : null;
+    if (!a) { // sin año: el próximo que toque (para citas) o el actual
+      a = +hoy.slice(0, 4); const f = iso(a, MESES[m[2]], +m[1]); if (f && f < hoy && (hoy.slice(5, 7) >= '10' && MESES[m[2]] <= 3)) a++;
+    }
+    out.push({ iso: iso(a, MESES[m[2]], +m[1]), pos: m.index });
+  }
+  // quita duplicados en la misma posición
+  const vistos = new Set();
+  return out.filter(f => f.iso && !vistos.has(f.pos) && vistos.add(f.pos)).sort((a, b) => a.pos - b.pos);
+}
+function horasEn(t) {
+  const out = [], re = /(?<![\d:])([01]?\d|2[0-3])\s?[:h.]\s?([0-5]\d)(?![\d.\/\-])\s*(h|horas?|hrs?)?/g; let m;
+  while ((m = re.exec(t))) { if (m[0].includes('.') && !m[3] && !/hora|a las/.test(t.slice(Math.max(0, m.index - 20), m.index))) continue; out.push({ h: m[1].padStart(2, '0') + ':' + m[2], pos: m.index }); }
+  return out;
 }
 function iso(a, m, d) { if (a < 1950 || a > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return null; return `${a}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`; }
 
-function extraerDatos(texto) {
-  const t = sinTildes(texto), datos = {};
-  const fechas = fechasEn(texto), hoy = new Date().toISOString().slice(0, 10);
+function extraerDatos(texto, hoyFijo) {
+  const t = sinTildes(arreglarDigitos(String(texto || ''))), datos = {};
+  const hoy = hoyFijo || new Date().toISOString().slice(0, 10), fechas = fechasEn(texto, hoy);
+  // Fechas que NO son la cita: emisión, impresión, nacimiento, solicitud…
+  const noCita = /(emision|emitid|impres|imprim|nacimiento|f\.?\s?nac|solicitud|solicitad|peticion|registro|expedicion|firmad|generad|fecha del informe|fecha de alta|fecha de ingreso)[^\n]{0,25}$/;
+  const utiles = fechas.filter(f => !noCita.test(t.slice(Math.max(0, f.pos - 45), f.pos)));
   // Próxima revisión / cita: fecha cerca de esas palabras
-  const claves = /(proxima revision|proxima cita|revision|control|nueva cita|cita|citad[oa]|volver a consulta|seguimiento)/g; let m;
-  while ((m = claves.exec(t))) { const f = fechas.find(f => f.pos > m.index && f.pos - m.index < 90); if (f && f.iso >= hoy) { datos.proxima = f.iso; break; } }
-  if (datos.proxima) { // hora de la cita: «Hora de la cita 08:50», «a las 10:00»
-    const h = /(?:hora[^0-9\n]{0,25}|a las\s*)(\d{1,2})[:.h](\d{2})/.exec(t) || /\b([01]?\d|2[0-3]):([0-5]\d)\b/.exec(t);
-    if (h && +h[1] < 24 && +h[2] < 60) datos.proximaHora = String(h[1]).padStart(2, '0') + ':' + h[2];
+  const claves = /(proxima revision|proxima cita|fecha (?:de (?:la )?)?cita|fecha programada|fecha prevista|dia de (?:la )?cita|dia y hora|nueva cita|revision|control|cita|citad[oa]|acudir|presentarse|volver a consulta|seguimiento|programad[oa]|f\.\s?cita)/g; let m;
+  while ((m = claves.exec(t))) { const f = utiles.find(f => f.pos >= m.index && f.pos - m.index < 120); if (f && f.iso >= hoy) { datos.proxima = f.iso; datos._pos = f.pos; break; } }
+  // Órdenes y citaciones sin palabra clave clara: la primera fecha futura
+  if (!datos.proxima && /citacion|cita previa|orden|volante|programacion|consulta externa|ha sido citad/.test(t)) {
+    const f = utiles.filter(f => f.iso > hoy).sort((a, b) => a.iso.localeCompare(b.iso))[0]; if (f) { datos.proxima = f.iso; datos._pos = f.pos; }
   }
+  if (datos.proxima) { // hora: la más cercana a la fecha de la cita, o la que va tras «hora»
+    const hs = horasEn(t), cerca = hs.filter(h => Math.abs(h.pos - datos._pos) < 140).sort((a, b) => Math.abs(a.pos - datos._pos) - Math.abs(b.pos - datos._pos))[0];
+    const conPalabra = /(?:hora[^0-9\n]{0,25}|a las\s*)([01]?\d|2[0-3])\s?[:.h]\s?([0-5]\d)/.exec(t);
+    if (cerca) datos.proximaHora = cerca.h; else if (conPalabra) datos.proximaHora = conPalabra[1].padStart(2, '0') + ':' + conPalabra[2];
+  }
+  delete datos._pos;
   if (!datos.proxima) { const r = /revision\s+en\s+(\d{1,2}|un|una|dos|tres|seis)\s+(mes|meses|semana|semanas|ano|anos)/.exec(t); if (r) datos.proximaTexto = r[0]; }
-  const pasadas = fechas.filter(f => f.iso <= hoy && f.iso !== datos.proxima);
+  const pasadas = fechas.filter(f => f.iso <= hoy && f.iso !== datos.proxima && !/(nacimiento|f\.?\s?nac)[^\n]{0,25}$/.test(t.slice(Math.max(0, f.pos - 45), f.pos)));
   if (pasadas.length) datos.fecha = pasadas.map(f => f.iso).sort().pop();
   datos.especialidad = ESPECIALIDADES.find(e => t.includes(sinTildes(e))) || '';
   datos.tipo = (TIPOS.find(([, re]) => re.test(t)) || [''])[0];

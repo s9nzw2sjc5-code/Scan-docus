@@ -466,12 +466,22 @@ $('#vPdf').onclick = async () => {
     await compartirArchivo(new File([pdf], abierto.titulo.replace(/[\\/:*?"<>|]+/g, '-').slice(0, 80) + '.pdf', { type: 'application/pdf' }));
   } finally { cargando(false); }
 };
-async function compartirArchivo(file) {
-  if (navigator.canShare && navigator.canShare({ files: [file] })) {
-    try { await navigator.share({ files: [file], title: file.name }); return; } catch (e) { if (e.name === 'AbortError') return; }
-  }
-  const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name;
-  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+// El iPhone solo deja abrir «Compartir» justo después de un toque. Como preparar el archivo lleva unos segundos,
+// primero se prepara y luego se pide un segundo toque en «Guardar o compartir».
+function compartirArchivo(file) {
+  cargando(false);
+  return new Promise(ok => {
+    $('#listoNombre').textContent = file.name + ' · ' + (file.size / 1048576).toFixed(1) + ' MB';
+    $('#pListo').hidden = false;
+    $('#listoSi').onclick = async () => {
+      try {
+        if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: file.name }); }
+        else { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); }
+      } catch (e) { if (e.name !== 'AbortError') alert('No se ha podido compartir: ' + e.message); }
+      $('#pListo').hidden = true; ok();
+    };
+    $('#listoNo').onclick = () => { $('#pListo').hidden = true; ok(); };
+  });
 }
 
 /* ---------- Ajustes: copia, clave, PIN ---------- */
@@ -488,8 +498,13 @@ $('#bImport').onclick = () => $('#fImport').click();
 $('#fImport').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
   cargando(true);
-  try { const j = JSON.parse(await f.text()); let n = 0; for (const d of j.docs || []) { await desempaquetar(d); n++; } await recargar(); mostrar(null); alert(`Recuperados ${n} documentos.`); }
-  catch (err) { alert('No he podido abrir la copia: ' + (err.name === 'OperationError' ? 'se hizo con otra clave de recuperación.' : err.message)); }
+  try {
+    let j; try { j = JSON.parse(await f.text()); } catch (e) { throw new Error('ese archivo no es una copia de Papeles (elige el que empieza por «papeles-copia-cifrada»).'); }
+    if (j.app !== 'papeles' || !Array.isArray(j.docs)) throw new Error('ese archivo no es una copia de Papeles.');
+    let n = 0, malos = 0; for (const d of j.docs) { try { await desempaquetar(d); n++; } catch (e) { malos++; } }
+    await recargar(); mostrar(null);
+    alert(n ? `Recuperados ${n} documentos.` + (malos ? ` ${malos} no se han podido abrir.` : '') : 'No he podido abrir ningún documento: la copia se hizo con otra clave de recuperación (de otra instalación de Papeles).');
+  } catch (err) { alert('No he podido abrir la copia: ' + err.message); }
   finally { cargando(false); }
 };
 $('#bVerClave').onclick = async () => {

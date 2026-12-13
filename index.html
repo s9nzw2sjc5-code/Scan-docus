@@ -67,6 +67,9 @@ summary{color:var(--verde);padding:8px 0}
 .miniaturas .g,.miniaturas .iz{position:absolute;bottom:4px;width:28px;height:28px;border-radius:50%;border:0;background:rgba(255,255,255,.92);box-shadow:0 1px 4px rgba(0,0,0,.3);padding:0;font-size:15px}
 .miniaturas .g{right:4px}.miniaturas .iz{left:4px}
 .estado{text-align:center;margin:8px 0 0;font-size:15px}
+.hoja{position:fixed;inset:0;z-index:40;background:rgba(0,0,0,.35);display:flex;align-items:flex-end}
+.hoja[hidden]{display:none}
+.hojaCaja{background:#fff;width:100%;border-radius:18px 18px 0 0;padding:18px 16px calc(env(safe-area-inset-bottom) + 18px)}
 .pie{text-align:center;margin:26px 0 0;font-size:14px}
 .pie button{background:none;border:0;color:var(--verde);text-decoration:underline;padding:6px}
 /* pantallas */
@@ -139,7 +142,7 @@ input[type=text],input[type=date],input[type=time],select,textarea{width:100%;pa
     <div class="caja" id="papeleraCaja"></div>
     <div class="caja"><b>💾 Copia en un archivo</b><p class="nota">Archivo cifrado con todo. Solo se abre con tu clave de recuperación.</p>
       <div class="fila" style="margin-bottom:0"><button class="btn" id="bExport">Hacer copia</button><button class="btn" id="bImport">Recuperar copia</button></div>
-      <input id="fImport" type="file" accept=".json,application/json" hidden></div>
+      <input id="fImport" type="file" hidden></div>
   </div>
 </section>
 
@@ -217,6 +220,9 @@ input[type=text],input[type=date],input[type=time],select,textarea{width:100%;pa
   </div>
 </section>
 
+<div class="hoja" id="pListo" hidden><div class="hojaCaja"><b>✅ Archivo listo</b><p class="nota" id="listoNombre"></p>
+  <p class="nota">Elige «Guardar en Archivos» o la app donde lo quieras.</p>
+  <button class="btn p ancho" id="listoSi">Guardar o compartir</button><button class="btn ancho" id="listoNo">Cancelar</button></div></div>
 <div class="cargando" id="cargando">Un momento…</div>
 
 <script src="cifrado.js"></script>

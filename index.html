@@ -190,6 +190,12 @@ main{padding:4px 16px 130px}
 .camDisparo:active span{transform:scale(.88)}
 .camFlash{animation:flash .25s}
 @keyframes flash{from{background:#fff}to{background:#000}}
+.filtros{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 4px;align-items:center}
+.filtros select{width:auto;max-width:100%;flex:1 1 40%;min-width:0;padding:9px 10px;border-radius:20px;font-size:14px;background:#fff}
+.filtros select.activo{border-color:var(--verde);background:var(--verde2);color:var(--verde);font-weight:600}
+.filtros .agrupar{display:flex;align-items:center;gap:6px;margin:0;font-size:14px;flex:1 1 100%}
+.filtros .agrupar select{flex:0 1 auto}
+.seccion .cuenta{font-weight:400;opacity:.6}
 </style>
 </head>
 <body>
@@ -207,6 +213,7 @@ main{padding:4px 16px 130px}
   <div id="avisoLectura"></div>
   <div id="respuesta"></div>
   <div id="proximas"></div>
+  <div id="filtros"></div>
   <div class="lista" id="lista"></div>
 </main>
 <div class="menuAdd" id="menuAdd" hidden>

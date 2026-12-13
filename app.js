@@ -61,6 +61,7 @@ async function desempaquetar(json) {
 
 /* ---------- Estado ---------- */
 let docs = [], filtro = 'todo', sesion = null, abierto = null;
+const vista = { agrupar: localStorage.getItem('vista.agrupar') || 'mes', mes: '', esp: '', med: '' };
 let papelera = [];
 async function recargar() {
   const todos = (await cargarDocs()).sort((a, b) => (b.creado || 0) - (a.creado || 0));
@@ -214,15 +215,42 @@ function pintar() {
   }).join('')}</div>` : '';
   let lista = docs.filter(d => filtro === 'todo' || d.carpeta === filtro);
   if (q) lista = lista.filter(d => sinTildes([d.titulo, d.nota, d.cita?.lugar, d.texto, d.datos?.especialidad, d.datos?.medico, d.datos?.centro].join(' ')).includes(sinTildes(q)));
-  $('#lista').innerHTML = (lista.length ? `<div class="seccion">${filtro === 'todo' ? 'Recientes' : esc(nombreCarpeta(filtro))}</div>` : '') + (lista.length ? lista.map(d => `
+  // Filtros por mes, especialidad y médico (las opciones salen de lo que hay en la carpeta elegida)
+  const fechaDe = d => d.datos?.fecha || d.fecha || '', mesDe = d => fechaDe(d).slice(0, 7), espDe = d => d.datos?.especialidad || '', medDe = d => d.datos?.medico || '';
+  const opciones = (f, nombre) => [...new Set(lista.map(f).filter(Boolean))].sort(nombre ? (x, y) => x.localeCompare(y, 'es') : (x, y) => y.localeCompare(x));
+  const meses = opciones(mesDe), esps = opciones(espDe, 1), meds = opciones(medDe, 1);
+  if (vista.mes && !meses.includes(vista.mes)) vista.mes = ''; if (vista.esp && !esps.includes(vista.esp)) vista.esp = ''; if (vista.med && !meds.includes(vista.med)) vista.med = '';
+  lista = lista.filter(d => (!vista.mes || mesDe(d) === vista.mes) && (!vista.esp || espDe(d) === vista.esp) && (!vista.med || medDe(d) === vista.med));
+  const nombreMes = m => { const s = new Date(m + '-15T12:00').toLocaleDateString('es-ES', { month: 'long', year: 'numeric' }); return s[0].toUpperCase() + s.slice(1); };
+  const sel = (id, todos, ops, val, txt = x => x) => `<select id="${id}" class="${val ? 'activo' : ''}"><option value="">${todos}</option>${ops.map(o => `<option value="${esc(o)}" ${o === val ? 'selected' : ''}>${esc(txt(o))}</option>`).join('')}</select>`;
+  const hayFiltro = vista.mes || vista.esp || vista.med;
+  $('#filtros').innerHTML = docs.length ? `<div class="filtros">
+      ${sel('fMes', 'Todos los meses', meses, vista.mes, nombreMes)}${sel('fEsp', 'Todas las especialidades', esps, vista.esp)}${sel('fMed', 'Todos los médicos', meds, vista.med)}
+      <label class="agrupar">Ordenar por <select id="fAgrupar">${[['mes', 'fecha (por meses)'], ['medico', 'médico'], ['esp', 'especialidad'], ['nombre', 'nombre']].map(([v, t]) => `<option value="${v}" ${vista.agrupar === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      ${hayFiltro ? '<button class="enlace" id="fQuitar">Quitar filtros</button>' : ''}</div>` : '';
+  // Agrupar
+  const clave = { mes: d => mesDe(d) ? nombreMes(mesDe(d)) : 'Sin fecha', medico: d => medDe(d) || 'Sin médico', esp: d => espDe(d) ? espDe(d)[0].toUpperCase() + espDe(d).slice(1) : 'Sin especialidad', nombre: () => '' }[vista.agrupar] || (() => '');
+  lista = [...lista].sort((x, y) => vista.agrupar === 'nombre' ? x.titulo.localeCompare(y.titulo, 'es')
+    : vista.agrupar === 'mes' ? fechaDe(y).localeCompare(fechaDe(x))
+    : ((clave(x).startsWith('Sin ') ? 1 : 0) - (clave(y).startsWith('Sin ') ? 1 : 0)) || clave(x).localeCompare(clave(y), 'es') || fechaDe(y).localeCompare(fechaDe(x)));
+  let grupo = null;
+  const cabecera = d => { const g = clave(d); if (g === grupo) return ''; grupo = g; return g ? `<div class="seccion">${esc(g)} <span class="cuenta">${lista.filter(x => clave(x) === g).length}</span></div>` : ''; };
+  $('#lista').innerHTML = (lista.length && vista.agrupar === 'nombre' ? `<div class="seccion">${filtro === 'todo' ? 'Todos' : esc(nombreCarpeta(filtro))}</div>` : '') + (lista.length ? lista.map(d => cabecera(d) + `
     <button class="doc" data-id="${esc(d.id)}">
       <img src="${imgSegura(d.miniatura)}" alt="">
       <span><span class="t">${esc(d.titulo)}</span><br>
       <span class="m"><span class="tag tag${d.carpeta}">${esc(nombreCarpeta(d.carpeta))}</span>${fechaBonita(d.datos?.fecha || d.fecha)} · ${d.esPdf ? 'PDF' : d.nPag + ' pág.'}${Drive.conectado ? (d.subido ? ' · ☁️' : ' · ⏳') : ''}</span>
-      ${d.datos?.especialidad ? `<br><span class="m">${esc(d.datos.especialidad)}${d.datos.medico ? ' · ' + esc(d.datos.medico) : ''}</span>` : ''}</span>
+      ${d.datos?.especialidad || d.datos?.medico ? `<br><span class="m">${[d.datos.especialidad, d.datos.medico].filter(Boolean).map(esc).join(' · ')}</span>` : ''}</span>
     </button>`).join('')
     : `<div class="vacio">${docs.length ? 'Nada por aquí con ese filtro.' : 'Aún no hay documentos.<br>Pulsa <b>＋ Añadir documento</b> para el primero.'}</div>`);
 }
+document.addEventListener('change', e => {
+  const id = e.target.id, v = e.target.value;
+  if (id === 'fMes') vista.mes = v; else if (id === 'fEsp') vista.esp = v; else if (id === 'fMed') vista.med = v;
+  else if (id === 'fAgrupar') { vista.agrupar = v; localStorage.setItem('vista.agrupar', v); } else return;
+  pintar();
+});
+document.addEventListener('click', e => { if (e.target.id === 'fQuitar') { vista.mes = vista.esp = vista.med = ''; pintar(); } });
 $('#chips').addEventListener('click', e => { const b = e.target.closest('[data-c]'); if (b) { filtro = filtro === b.dataset.c ? 'todo' : b.dataset.c; pintar(); } });
 $('#lista').addEventListener('click', e => { const b = e.target.closest('[data-id]'); if (b) abrirDoc(b.dataset.id); });
 $('#proximas').addEventListener('click', e => { const b = e.target.closest('[data-id]'); if (b) abrirDoc(b.dataset.id); });
@@ -240,7 +268,7 @@ $('#respuesta').addEventListener('click', e => { const b = e.target.closest('[da
 
 /* ---------- Añadir: cámara, fotos o archivo ---------- */
 const menu = $('#menuAdd');
-let destinoFotos = null, colaFotos = [];
+let destinoFotos = null, colaFotos = [], origenFoto = 'camara';
 $('#bEscanear').onclick = e => { e.stopPropagation(); menu.hidden = !menu.hidden; };
 document.addEventListener('click', e => { if (!menu.hidden && !menu.contains(e.target) && e.target.id !== 'bEscanear') menu.hidden = true; });
 $('#aCamara').onclick = () => { menu.hidden = true; destinoFotos = 'nuevo'; abrirCamara(); };
@@ -252,7 +280,7 @@ $('#fCamara').onchange = e => recibirFotos(e.target);
 $('#fGaleria').onchange = e => recibirFotos(e.target);
 $('#fArchivo').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
-  if (f.type.startsWith('image/')) { nuevaSesion(); colaFotos = [f]; siguienteFoto(); return; }
+  if (f.type.startsWith('image/')) { nuevaSesion(); origenFoto = 'galeria'; colaFotos = [f]; siguienteFoto(); return; }
   if (f.type !== 'application/pdf' && !/\.pdf$/i.test(f.name)) { alert('Solo PDF o fotos.'); return; }
   nuevaSesion(); sesion.pdf = f; $('#nTitulo').value = f.name.replace(/\.pdf$/i, '');
   mostrar('pNuevo'); pintarSesion();
@@ -299,13 +327,14 @@ async function disparar() {
   const z = $('.camZona'); z.classList.remove('camFlash'); void z.offsetWidth; z.classList.add('camFlash'); try { navigator.vibrate?.(30); } catch (e) {}
   cerrarCamara();
   if (destinoFotos === 'nuevo' || !sesion) nuevaSesion();
-  colaFotos = []; abrirRecorte(c);
+  colaFotos = []; origenFoto = 'camara'; abrirRecorte(c);
 }
 $('#camDisparo').onclick = () => disparar();
 $('#camCerrar').onclick = () => { cerrarCamara(); if (sesion && sesion.paginas.length) { mostrar('pNuevo'); pintarSesion(); } else { sesion = null; mostrar(null); } };
 $('#camAuto').onclick = () => { cam.auto = !cam.auto; localStorage.setItem('cam.auto', cam.auto ? 'si' : 'no'); cam.previas = []; $('#camAuto').textContent = 'Auto: ' + (cam.auto ? 'Sí' : 'No'); $('#camMarco').classList.remove('listo'); $('#camEstado').textContent = cam.auto ? 'Buscando el papel…' : 'Pulsa el botón para hacer la foto'; };
 document.addEventListener('visibilitychange', () => { if (document.hidden && cam.stream) $('#camCerrar').click(); });
 async function recibirFotos(input) {
+  origenFoto = input.id === 'fCamara' ? 'camara' : 'galeria';
   const files = [...input.files]; input.value = '';
   if (!files.length) return;
   if (destinoFotos === 'nuevo' || !sesion) nuevaSesion();
@@ -336,8 +365,12 @@ function cargarImagen(file) {
 let foto = null, esquinas = null;
 const esquinasPorDefecto = (w, h) => { const m = 0.06; return [[w * m, h * m], [w * (1 - m), h * m], [w * (1 - m), h * (1 - m)], [w * m, h * (1 - m)]]; };
 function abrirRecorte(canvas) {
-  foto = canvas; const det = detectarPapel(canvas); esquinas = det || esquinasPorDefecto(canvas.width, canvas.height);
-  $('#rEstado').innerHTML = det ? '✅ <b>Papel encontrado.</b> Revisa que los círculos estén justo en las esquinas.' : '⚠️ <b>No he encontrado bien el papel.</b> Arrastra los círculos a las esquinas (la lupa te ayuda).';
+  foto = canvas; const det = detectarPapel(canvas);
+  if (det) { esquinas = det; $('#rEstado').innerHTML = '✅ <b>Papel encontrado.</b> Revisa que los círculos estén justo en las esquinas.'; }
+  else if (origenFoto === 'galeria') { // captura de pantalla, PDF hecho foto o imagen ya recortada: se usa entera
+    esquinas = [[0, 0], [canvas.width, 0], [canvas.width, canvas.height], [0, canvas.height]];
+    $('#rEstado').innerHTML = '📄 <b>Uso la imagen entera.</b> Si sobra algo (la barra del móvil, por ejemplo), mueve los círculos.';
+  } else { esquinas = esquinasPorDefecto(canvas.width, canvas.height); $('#rEstado').innerHTML = '⚠️ <b>No he encontrado bien el papel.</b> Arrastra los círculos a las esquinas (la lupa te ayuda).'; }
   mostrar('pRecorte'); dibujarRecorte();
 }
 function dibujarRecorte() {
@@ -387,7 +420,7 @@ $('#rTodo').onclick = () => { esquinas = [[0, 0], [foto.width, 0], [foto.width, 
 $('#rCancelar').onclick = () => { colaFotos = []; if (sesion && sesion.paginas.length) { mostrar('pNuevo'); pintarSesion(); } else { sesion = null; mostrar(null); } };
 $('#rOk').onclick = () => { cargando(true); setTimeout(() => {
   let aviso = '';
-  try { const base = enderezar(foto, esquinas); sesion.paginas.push({ base }); aviso = revisarFoto(base); } finally { cargando(false); }
+  try { const base = enderezar(foto, esquinas); sesion.paginas.push({ base }); aviso = origenFoto === 'camara' ? revisarFoto(base) : ''; } finally { cargando(false); }
   if (aviso && confirm(aviso + '\n\n¿Quieres repetir la foto?')) { sesion.paginas.pop(); destinoFotos = 'mas'; abrirCamara(); return; }
   siguienteFoto(); }, 30); };
 // Avisa de reflejos fuertes o foto movida antes de guardar.
@@ -397,7 +430,9 @@ function revisarFoto(c) {
   const d = x.getImageData(0, 0, t.width, t.height).data, n = d.length / 4; let quemados = 0, borde = 0;
   const L = new Float32Array(n); for (let i = 0; i < n; i++) { L[i] = d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11; if (d[i * 4] > 252 && d[i * 4 + 1] > 252 && d[i * 4 + 2] > 252) quemados++; }
   for (let y = 1; y < t.height - 1; y++) for (let xx = 1; xx < t.width - 1; xx++) { const i = y * t.width + xx; borde += Math.abs(4 * L[i] - L[i - 1] - L[i + 1] - L[i - t.width] - L[i + t.width]); }
-  if (quemados / n > 0.04) return '💡 Hay un reflejo o brillo fuerte en la foto: puede que una parte no se lea. Prueba sin flash o inclinando un poco el móvil.';
+  const orden = Float32Array.from(L).sort(), mediana = orden[n >> 1];
+  // Un papel fotografiado nunca es blanco puro: si el fondo ya es 255 es una imagen digital, no un reflejo.
+  if (quemados / n > 0.04 && quemados / n < 0.5 && mediana < 240) return '💡 Hay un reflejo o brillo fuerte en la foto: puede que una parte no se lea. Prueba sin flash o inclinando un poco el móvil.';
   if (borde / n < 2.2) return '📷 La foto parece movida o desenfocada.';
   return '';
 }
@@ -557,13 +592,14 @@ async function leerDocumento2(id, canvases, pdf) {
   finally { leyendo--; pintarLectura(); sincronizar(); }
 }
 // Cuando mejora la lectura de fechas, repasa los documentos ya leídos (solo con su texto, sin volver a escanear).
-const LECTOR_V = 2;
+const LECTOR_V = 3;
 async function releerViejos() {
   let n = 0;
   for (const d of docs) {
     if (!d.texto || d.datos?.leidoV >= LECTOR_V) continue;
     const nuevos = extraerDatos(d.texto), datos = { ...(d.datos || {}), leidoV: LECTOR_V };
     for (const k of ['proxima', 'proximaHora', 'fecha', 'tipo']) if (nuevos[k]) datos[k] = nuevos[k];
+    for (const k of ['medico', 'especialidad', 'centro']) if (nuevos[k] && !datos[k]) datos[k] = nuevos[k];
     await actualizarMeta(d, { datos, subido: false }); n++;
   }
   if (n) { pintar(); sincronizar(); }

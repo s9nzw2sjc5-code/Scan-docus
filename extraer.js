@@ -60,6 +60,39 @@ function horasEn(t) {
 }
 function iso(a, m, d) { if (a < 1950 || a > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return null; return `${a}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`; }
 
+/* Médico: primero quien firma el informe, luego el responsable, luego «Dr./Dra. …», y por último el peticionario. */
+function limpiarNombre(s, titulo) {
+  s = String(s || '').split(/\s{2,}|\t|\||\b(?:Remitente|NHC|N\.?H\.?C|Fecha|F\.|N[ºo°]|Colegiad|Col\.|CIAS|Servicio|Centro|Hospital|Edad|DNI|NIF|Tel)/i)[0];
+  s = s.replace(/^(?:el|la)\s+/i, '').replace(/^(dr|dra|doctor|doctora)\.?\s+/i, m => { titulo = /a\.?\s*$/i.test(m.trim()) ? 'Dra.' : 'Dr.'; return ''; });
+  s = s.replace(/[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ,.\-' ]/g, ' ').replace(/\s+/g, ' ').replace(/[ ,.\-]+$/, '').trim();
+  if (s.includes(',')) { const [ap, no] = s.split(',').map(x => x.trim()); if (ap && no) s = no + ' ' + ap; else s = s.replace(',', ''); }
+  if (s === s.toUpperCase()) s = s.toLowerCase().replace(/(^|[\s\-'])([a-záéíóúüñ])/g, (m, a, b) => a + b.toUpperCase()).replace(/\b(De|Del|La|Las|Los|Y)\b/g, w => w.toLowerCase());
+  const palabras = s.split(' ').filter(w => w.length > 1);
+  if (palabras.length < 2 || palabras.length > 6 || s.length > 50) return '';
+  return (titulo ? titulo + ' ' : '') + s;
+}
+function medicoEn(texto) {
+  const T = String(texto || ''), sig = '[ \\t:.]*(?:\\n[ \\t]*)?';
+  const patrones = [
+    new RegExp('(?:fdo\\.?|firmado(?:\\s+por)?|firma\\s+(?:del\\s+)?(?:m[eé]dico|facultativo|doctor[a]?))' + sig + '([^\\n]{4,70})', 'i'),
+    new RegExp('(?:pat[oó]log[oa]|facultativo(?:\\s+responsable)?|m[eé]dic[oa]\\s+(?:responsable|informante|que\\s+informa|especialista)|radi[oó]log[oa]|informado\\s+por|validado\\s+por)' + sig + '([^\\n]{4,70})', 'i'),
+    /\b(Dra?|DRA?|Doctora?)\.?[ \t]+([A-ZÁÉÍÓÚÑ][A-Za-záéíóúñÁÉÍÓÚÑ]+(?:[ \t]+(?:de[ \t]+|del[ \t]+|la[ \t]+)?[A-ZÁÉÍÓÚÑ][A-Za-záéíóúñÁÉÍÓÚÑ]+){0,3})/,
+    new RegExp('m[eé]dic[oa]\\s*(?:peticionario|solicitante|remitente|de\\s+cabecera|de\\s+familia)?' + sig + '([^\\n]{4,70})', 'i'),
+  ];
+  const hallados = [];
+  for (const [i, re] of patrones.entries()) {
+    const m = re.exec(T); if (!m) continue;
+    const n = i === 2 ? limpiarNombre(m[2], /a$/i.test(m[1]) ? 'Dra.' : 'Dr.') : limpiarNombre(m[1]);
+    if (n) hallados.push(n);
+  }
+  let n = hallados[0] || '';
+  // «Firmado: L. Martín» → si en el texto sale «Dra. Laura Martín», usa el nombre completo
+  if (/(^|\s)[A-ZÁÉÍÓÚÑ]\.(\s|$)/.test(n.replace(/^Dra?\.\s/, ''))) {
+    const ape = n.split(' ').pop(), completo = hallados.find(h => h !== n && h.split(' ').pop() === ape && !/(^|\s)[A-ZÁÉÍÓÚÑ]\.(\s|$)/.test(h.replace(/^Dra?\.\s/, '')));
+    if (completo) n = completo;
+  }
+  return n;
+}
 function extraerDatos(texto, hoyFijo) {
   const t = sinTildes(arreglarDigitos(String(texto || ''))), datos = {};
   const hoy = hoyFijo || new Date().toISOString().slice(0, 10), fechas = fechasEn(texto, hoy);
@@ -84,7 +117,7 @@ function extraerDatos(texto, hoyFijo) {
   if (pasadas.length) datos.fecha = pasadas.map(f => f.iso).sort().pop();
   datos.especialidad = ESPECIALIDADES.find(e => t.includes(sinTildes(e))) || '';
   datos.tipo = (TIPOS.find(([, re]) => re.test(t)) || [''])[0];
-  const dr = /\b([Dd][Rr][Aa]?)\.?[ \t]+([A-ZÁÉÍÓÚÑ][a-záéíóúñ]+(?:[ \t]+[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+){0,2})/.exec(texto); if (dr) datos.medico = (dr[1].toLowerCase() === 'dra' ? 'Dra. ' : 'Dr. ') + dr[2].replace(/\s+/g, ' ').trim();
+  datos.medico = medicoEn(texto) || '';
   const centro = /\b(hospital|centro de salud|cl[ií]nica|policl[ií]nica|consultorio|mutua)\s+([^\n,.\d]{3,60})/i.exec(texto); if (centro) datos.centro = (centro[1] + ' ' + centro[2]).replace(/\s+/g, ' ').trim();
   return datos;
 }

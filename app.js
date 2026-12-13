@@ -214,10 +214,10 @@ const menu = $('#menuAdd');
 let destinoFotos = null, colaFotos = [];
 $('#bEscanear').onclick = e => { e.stopPropagation(); menu.hidden = !menu.hidden; };
 document.addEventListener('click', e => { if (!menu.hidden && !menu.contains(e.target) && e.target.id !== 'bEscanear') menu.hidden = true; });
-$('#aCamara').onclick = () => { menu.hidden = true; destinoFotos = 'nuevo'; $('#fCamara').click(); };
+$('#aCamara').onclick = () => { menu.hidden = true; destinoFotos = 'nuevo'; abrirCamara(); };
 $('#aFotos').onclick = () => { menu.hidden = true; destinoFotos = 'nuevo'; $('#fGaleria').click(); };
 $('#aArchivo').onclick = () => { menu.hidden = true; $('#fArchivo').click(); };
-$('#nMasCamara').onclick = () => { destinoFotos = 'mas'; $('#fCamara').click(); };
+$('#nMasCamara').onclick = () => { destinoFotos = 'mas'; abrirCamara(); };
 $('#nMasGaleria').onclick = () => { destinoFotos = 'mas'; $('#fGaleria').click(); };
 $('#fCamara').onchange = e => recibirFotos(e.target);
 $('#fGaleria').onchange = e => recibirFotos(e.target);
@@ -228,6 +228,54 @@ $('#fArchivo').onchange = async e => {
   nuevaSesion(); sesion.pdf = f; $('#nTitulo').value = f.name.replace(/\.pdf$/i, '');
   mostrar('pNuevo'); pintarSesion();
 };
+
+/* ---------- Cámara en vivo con disparo automático ----------
+   Busca el papel unas 3 veces por segundo. Cuando lo ve en el mismo sitio durante ~1 segundo, hace la foto sola.
+   Si el navegador no deja usar la cámara en vivo, abre la cámara normal del iPhone. */
+const cam = { stream: null, timer: 0, previas: [], auto: localStorage.getItem('cam.auto') !== 'no', ocupado: false };
+async function abrirCamara() {
+  if (!navigator.mediaDevices?.getUserMedia) return $('#fCamara').click();
+  try {
+    cam.stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } } });
+  } catch (e) { cam.stream = null; return $('#fCamara').click(); }
+  const v = $('#camVideo'); v.srcObject = cam.stream; await v.play().catch(() => {});
+  cam.previas = []; cam.ocupado = false; $('#camAuto').textContent = 'Auto: ' + (cam.auto ? 'Sí' : 'No');
+  $('#camEstado').textContent = cam.auto ? 'Buscando el papel…' : 'Pulsa el botón para hacer la foto';
+  mostrar('pCamara'); clearInterval(cam.timer); cam.timer = setInterval(buscarEnVivo, 330);
+}
+function cerrarCamara() { clearInterval(cam.timer); cam.stream?.getTracks().forEach(t => t.stop()); cam.stream = null; $('#camVideo').srcObject = null; $('#camMarco polygon').setAttribute('points', ''); }
+function fotograma(max) {
+  const v = $('#camVideo'), w = v.videoWidth, h = v.videoHeight; if (!w) return null;
+  const k = Math.min(1, max / Math.max(w, h)), c = document.createElement('canvas'); c.width = Math.round(w * k); c.height = Math.round(h * k);
+  c.getContext('2d').drawImage(v, 0, 0, c.width, c.height); return c;
+}
+function buscarEnVivo() {
+  if (cam.ocupado || $('#pCamara').classList.contains('on') === false) return;
+  const c = fotograma(480); if (!c) return;
+  const q = detectarPapel(c), v = $('#camVideo'), marco = $('#camMarco'), pol = marco.querySelector('polygon');
+  if (!q) { pol.setAttribute('points', ''); marco.classList.remove('listo'); cam.previas = []; if (cam.auto) $('#camEstado').textContent = 'Buscando el papel…'; return; }
+  // Coloca el contorno encima del vídeo (object-fit: contain)
+  const W = v.clientWidth, H = v.clientHeight, k = Math.min(W / c.width, H / c.height), ox = (W - c.width * k) / 2, oy = (H - c.height * k) / 2;
+  marco.setAttribute('viewBox', `0 0 ${W} ${H}`); pol.setAttribute('points', q.map(([x, y]) => `${ox + x * k},${oy + y * k}`).join(' '));
+  if (!cam.auto) return;
+  const n = q.map(([x, y]) => [x / c.width, y / c.height]); cam.previas.push(n); if (cam.previas.length > 4) cam.previas.shift();
+  const quieto = cam.previas.length >= 4 && cam.previas.every(p => p.every(([x, y], i) => Math.hypot(x - n[i][0], y - n[i][1]) < 0.025));
+  marco.classList.toggle('listo', quieto);
+  $('#camEstado').textContent = quieto ? '📸 ¡Quieta! Haciendo la foto…' : 'Papel encontrado. Mantén el móvil quieto…';
+  if (quieto) disparar();
+}
+async function disparar() {
+  if (cam.ocupado) return; cam.ocupado = true;
+  const c = fotograma(2600); if (!c) { cam.ocupado = false; return; }
+  const z = $('.camZona'); z.classList.remove('camFlash'); void z.offsetWidth; z.classList.add('camFlash'); try { navigator.vibrate?.(30); } catch (e) {}
+  cerrarCamara();
+  if (destinoFotos === 'nuevo' || !sesion) nuevaSesion();
+  colaFotos = []; abrirRecorte(c);
+}
+$('#camDisparo').onclick = () => disparar();
+$('#camCerrar').onclick = () => { cerrarCamara(); if (sesion && sesion.paginas.length) { mostrar('pNuevo'); pintarSesion(); } else { sesion = null; mostrar(null); } };
+$('#camAuto').onclick = () => { cam.auto = !cam.auto; localStorage.setItem('cam.auto', cam.auto ? 'si' : 'no'); cam.previas = []; $('#camAuto').textContent = 'Auto: ' + (cam.auto ? 'Sí' : 'No'); $('#camMarco').classList.remove('listo'); $('#camEstado').textContent = cam.auto ? 'Buscando el papel…' : 'Pulsa el botón para hacer la foto'; };
+document.addEventListener('visibilitychange', () => { if (document.hidden && cam.stream) $('#camCerrar').click(); });
 async function recibirFotos(input) {
   const files = [...input.files]; input.value = '';
   if (!files.length) return;
@@ -311,7 +359,7 @@ $('#rCancelar').onclick = () => { colaFotos = []; if (sesion && sesion.paginas.l
 $('#rOk').onclick = () => { cargando(true); setTimeout(() => {
   let aviso = '';
   try { const base = enderezar(foto, esquinas); sesion.paginas.push({ base }); aviso = revisarFoto(base); } finally { cargando(false); }
-  if (aviso && confirm(aviso + '\n\n¿Quieres repetir la foto?')) { sesion.paginas.pop(); destinoFotos = 'mas'; $('#fCamara').click(); return; }
+  if (aviso && confirm(aviso + '\n\n¿Quieres repetir la foto?')) { sesion.paginas.pop(); destinoFotos = 'mas'; abrirCamara(); return; }
   siguienteFoto(); }, 30); };
 // Avisa de reflejos fuertes o foto movida antes de guardar.
 function revisarFoto(c) {

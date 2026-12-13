@@ -176,6 +176,20 @@ main{padding:4px 16px 130px}
 #visor button{background:rgba(255,255,255,.15);color:#fff;border:0;border-radius:50%;width:44px;height:44px;font-size:20px}
 #visor button:disabled{opacity:.3}
 #visor .vPie{display:flex;justify-content:center;gap:14px;padding:10px 0 calc(env(safe-area-inset-bottom) + 14px)}
+#pCamara{background:#000;color:#fff}
+.camZona{position:relative;flex:1;overflow:hidden}
+.camZona video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000}
+#camMarco{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#camMarco polygon{fill:rgba(46,160,120,.25);stroke:#3fd19a;stroke-width:3;stroke-linejoin:round;vector-effect:non-scaling-stroke;transition:all .15s}
+#camMarco.listo polygon{fill:rgba(63,209,154,.45);stroke:#fff}
+.camEstado{position:absolute;left:50%;top:calc(env(safe-area-inset-top) + 16px);transform:translateX(-50%);background:rgba(0,0,0,.6);padding:8px 14px;border-radius:20px;font-size:15px;white-space:nowrap}
+.camPie{display:flex;align-items:center;justify-content:space-between;padding:16px 18px calc(env(safe-area-inset-bottom) + 18px)}
+.camLado{background:none;border:0;color:#fff;font-size:16px;min-width:90px}
+.camDisparo{width:74px;height:74px;border-radius:50%;border:4px solid #fff;background:none;padding:4px}
+.camDisparo span{display:block;width:100%;height:100%;border-radius:50%;background:#fff;transition:transform .1s}
+.camDisparo:active span{transform:scale(.88)}
+.camFlash{animation:flash .25s}
+@keyframes flash{from{background:#fff}to{background:#000}}
 </style>
 </head>
 <body>
@@ -196,7 +210,7 @@ main{padding:4px 16px 130px}
   <div class="lista" id="lista"></div>
 </main>
 <div class="menuAdd" id="menuAdd" hidden>
-  <button id="aCamara">📷 <b>Escanear con la cámara</b><span>Haz la foto y ajusta las esquinas</span></button>
+  <button id="aCamara">📷 <b>Escanear con la cámara</b><span>Dispara sola cuando ve bien el papel</span></button>
   <button id="aFotos">🖼️ <b>Desde mis fotos</b><span>Una o varias fotos que ya tienes</span></button>
   <button id="aArchivo">📂 <b>Un PDF o archivo</b><span>Incluido lo escaneado con Notas o Archivos del iPhone</span></button>
 </div>
@@ -224,6 +238,15 @@ main{padding:4px 16px 130px}
 </section>
 
 <!-- Recortar -->
+<section class="pantalla" id="pCamara">
+  <div class="camZona"><video id="camVideo" playsinline muted autoplay></video><svg id="camMarco" preserveAspectRatio="none"><polygon points=""/></svg></div>
+  <div class="camEstado" id="camEstado">Buscando el papel…</div>
+  <div class="camPie">
+    <button class="camLado" id="camCerrar">Cancelar</button>
+    <button class="camDisparo" id="camDisparo" aria-label="Hacer la foto"><span></span></button>
+    <button class="camLado" id="camAuto">Auto: Sí</button>
+  </div>
+</section>
 <section class="pantalla" id="pRecorte">
   <div class="barra"><button class="btn" id="rCancelar">Cancelar</button><b>Ajusta las esquinas</b><button class="btn p" id="rOk">Listo</button></div>
   <div class="cuerpo">

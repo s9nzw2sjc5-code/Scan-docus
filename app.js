@@ -346,28 +346,86 @@ function nuevaSesion(plano) {
 }
 function vistaPagina(p) {
   if (p.guardada) return p.guardada.url || (p.guardada.url = URL.createObjectURL(p.guardada.blob));
-  const c = aplicarFiltro(p.base), t = document.createElement('canvas'), k = 240 / Math.max(c.width, c.height);
+  const c = p.final || aplicarFiltro(p.base), t = document.createElement('canvas'), k = 240 / Math.max(c.width, c.height);
   t.width = c.width * k; t.height = c.height * k; t.getContext('2d').drawImage(c, 0, 0, t.width, t.height); return t.toDataURL('image/jpeg', 0.7);
 }
 function pintarSesion() {
   const conPdf = !!sesion.pdf;
   $('#nMasCamara').parentElement.style.display = conPdf ? 'none' : '';
   $('#nPaginas').innerHTML = conPdf ? `<figure><img src="${ICONO_PDF}" alt="PDF"></figure><p class="nota">${esc(sesion.pdf.name || 'PDF')} · ${(sesion.pdf.size / 1048576).toFixed(1)} MB</p>`
-    : sesion.paginas.map((p, i) => `<figure><img src="${vistaPagina(p)}" alt="Página ${i + 1}"><button class="x" data-i="${i}" aria-label="Quitar página">✕</button>${p.base ? `<button class="g" data-g="${i}" aria-label="Girar página">↻</button>` : ''}${i > 0 ? `<button class="iz" data-iz="${i}" aria-label="Mover antes">‹</button>` : ''}</figure>`).join('');
+    : sesion.paginas.map((p, i, t) => `<figure data-p="${i}"><img src="${vistaPagina(p)}" alt="Página ${i + 1}" draggable="false"><span class="num">${i + 1}</span><button class="x" data-i="${i}" aria-label="Quitar página">✕</button><button class="g" data-g="${i}" aria-label="Girar página">↻</button>${t.length > 1 ? `<span class="mover">${i > 0 ? `<button data-iz="${i}" aria-label="Mover antes">‹</button>` : '<i></i>'}${i < t.length - 1 ? `<button data-de="${i}" aria-label="Mover después">›</button>` : '<i></i>'}</span>` : ''}</figure>`).join('')
+      + (sesion.paginas.length > 1 ? '<p class="nota" style="width:100%;margin:4px 0 0">Toca una página para verla en grande. Para ordenarlas, usa ‹ › o mantén pulsada y arrastra.</p>' : sesion.paginas.length ? '<p class="nota" style="width:100%;margin:4px 0 0">Toca la página para verla en grande.</p>' : '');
   $('#nFiltro').querySelectorAll('button').forEach(b => b.classList.toggle('p', b.dataset.f === sesion.filtro));
   $('#nAspecto').style.display = sesion.paginas.some(p => p.base) ? '' : 'none';
   $('#nCarpeta').innerHTML = CARPETAS.map(c => `<button data-c="${c.id}" class="${sesion.carpeta === c.id ? 'on' : ''}" style="color:var(--${c.id})">${c.ico} ${c.nombre}</button>`).join('');
   $('#nCita').hidden = sesion.carpeta !== 'Citas';
   $('#nGuardar').disabled = !sesion.paginas.length && !conPdf;
 }
-$('#nPaginas').addEventListener('click', e => {
-  const b = e.target.closest('.x'), g = e.target.closest('[data-g]'), iz = e.target.closest('[data-iz]');
+$('#nPaginas').addEventListener('click', async e => {
+  if (arrastre.hecho) { arrastre.hecho = false; return; }
+  const b = e.target.closest('.x'), g = e.target.closest('[data-g]'), iz = e.target.closest('[data-iz]'), de = e.target.closest('[data-de]'), img = e.target.closest('figure[data-p] img');
+  const cambiar = (i, j) => { [sesion.paginas[i], sesion.paginas[j]] = [sesion.paginas[j], sesion.paginas[i]]; };
   if (b) sesion.paginas.splice(+b.dataset.i, 1);
-  else if (g) { const p = sesion.paginas[+g.dataset.g]; p.base = girar90(p.base); }
-  else if (iz) { const i = +iz.dataset.iz; [sesion.paginas[i - 1], sesion.paginas[i]] = [sesion.paginas[i], sesion.paginas[i - 1]]; }
+  else if (g) { const p = sesion.paginas[+g.dataset.g]; if (p.base) p.base = girar90(p.base); else { const c = p.final || await aCanvas(p.guardada.blob); p.final = girar90(c); delete p.guardada; } }
+  else if (iz) cambiar(+iz.dataset.iz - 1, +iz.dataset.iz);
+  else if (de) cambiar(+de.dataset.de, +de.dataset.de + 1);
+  else if (img) { const urls = sesion.paginas.map(p => p.guardada ? vistaPagina(p) : (p.final || aplicarFiltro(p.base)).toDataURL('image/jpeg', 0.92)); return visor(urls, +img.closest('figure').dataset.p); }
   else return;
   pintarSesion();
 });
+async function miniDeBlob(blob) { const c = await aCanvas(blob), t = document.createElement('canvas'), k = 240 / Math.max(c.width, c.height); t.width = c.width * k; t.height = c.height * k; t.getContext('2d').drawImage(c, 0, 0, t.width, t.height); return t.toDataURL('image/jpeg', 0.7); }
+async function aCanvas(blob) {
+  const bm = await createImageBitmap(blob), c = document.createElement('canvas'); c.width = bm.width; c.height = bm.height; c.getContext('2d').drawImage(bm, 0, 0); return c;
+}
+/* Arrastrar para ordenar: mantener pulsado 300 ms y mover. */
+const arrastre = { hecho: false };
+$('#nPaginas').addEventListener('pointerdown', e => {
+  const fig = e.target.closest('figure[data-p]'); if (!fig || e.target.closest('button') || sesion.paginas.length < 2) return;
+  const x0 = e.clientX, y0 = e.clientY; let activo = false, desde = +fig.dataset.p;
+  const t = setTimeout(() => { activo = true; fig.classList.add('arrastrando'); try { navigator.vibrate?.(15); } catch (x) {} }, 300);
+  const mover = ev => {
+    if (!activo) { if (Math.hypot(ev.clientX - x0, ev.clientY - y0) > 8) fin(); return; }
+    ev.preventDefault(); fig.style.transform = `translate(${ev.clientX - x0}px, ${ev.clientY - y0}px)`;
+    const otra = [...$('#nPaginas').querySelectorAll('figure[data-p]')].find(f => { if (f === fig) return false; const r = f.getBoundingClientRect(); return ev.clientX > r.left && ev.clientX < r.right && ev.clientY > r.top && ev.clientY < r.bottom; });
+    document.querySelectorAll('#nPaginas figure.destino').forEach(f => f.classList.toggle('destino', f === otra)); if (otra) otra.classList.add('destino');
+  };
+  const fin = ev => {
+    clearTimeout(t); removeEventListener('pointermove', mover); removeEventListener('pointerup', fin); removeEventListener('pointercancel', fin);
+    if (!activo) return; arrastre.hecho = true; setTimeout(() => (arrastre.hecho = false), 400);
+    const dest = $('#nPaginas figure.destino');
+    if (dest) { const [p] = sesion.paginas.splice(desde, 1); sesion.paginas.splice(+dest.dataset.p, 0, p); }
+    pintarSesion();
+  };
+  addEventListener('pointermove', mover, { passive: false }); addEventListener('pointerup', fin); addEventListener('pointercancel', fin);
+});
+$('#nPaginas').addEventListener('touchmove', e => { if ($('#nPaginas figure.arrastrando')) e.preventDefault(); }, { passive: false });
+$('#nPaginas').addEventListener('contextmenu', e => e.preventDefault());
+
+/* Visor a pantalla completa con zoom (pellizcar, doble toque o botones). */
+function visor(urls, i) {
+  let v = $('#visor');
+  if (!v) { v = document.createElement('div'); v.id = 'visor'; document.body.appendChild(v); }
+  let esc = 1, tx = 0, ty = 0; const pts = new Map(); let dist0 = 0, esc0 = 1, ult = 0, px = 0, py = 0;
+  const pinta = () => {
+    v.innerHTML = `<div class="vBarra"><span>${urls.length > 1 ? `Página ${i + 1} de ${urls.length}` : ''}</span><button data-a="cerrar" aria-label="Cerrar">✕</button></div>
+      <div class="vZona"><img src="${urls[i]}" alt="Página ${i + 1}" draggable="false"></div>
+      <div class="vPie">${urls.length > 1 ? `<button data-a="ant" ${i ? '' : 'disabled'}>‹</button>` : ''}<button data-a="menos">−</button><button data-a="mas">＋</button>${urls.length > 1 ? `<button data-a="sig" ${i < urls.length - 1 ? '' : 'disabled'}>›</button>` : ''}</div>`;
+    esc = 1; tx = ty = 0; aplica();
+  };
+  const aplica = () => { esc = Math.min(6, Math.max(1, esc)); if (esc === 1) tx = ty = 0; const im = v.querySelector('img'); if (im) im.style.transform = `translate(${tx}px,${ty}px) scale(${esc})`; };
+  v.onclick = e => { const a = e.target.closest('[data-a]')?.dataset.a; if (!a) return;
+    if (a === 'cerrar') { v.hidden = true; return; } if (a === 'ant') { i--; pinta(); } if (a === 'sig') { i++; pinta(); }
+    if (a === 'mas') { esc *= 1.6; aplica(); } if (a === 'menos') { esc /= 1.6; aplica(); } };
+  v.onpointerdown = e => { if (!e.target.closest('.vZona')) return; v.setPointerCapture?.(e.pointerId); pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pts.size === 2) { const [p, q] = [...pts.values()]; dist0 = Math.hypot(p.x - q.x, p.y - q.y); esc0 = esc; }
+    else { const ahora = Date.now(); if (ahora - ult < 300) { esc = esc > 1 ? 1 : 2.5; aplica(); } ult = ahora; px = e.clientX; py = e.clientY; } };
+  v.onpointermove = e => { if (!pts.has(e.pointerId)) return; pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pts.size === 2) { const [p, q] = [...pts.values()]; esc = esc0 * Math.hypot(p.x - q.x, p.y - q.y) / dist0; aplica(); }
+    else if (esc > 1) { tx += e.clientX - px; ty += e.clientY - py; px = e.clientX; py = e.clientY; aplica(); } };
+  v.onpointerup = v.onpointercancel = e => pts.delete(e.pointerId);
+  v.hidden = false; pinta();
+}
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#visor') && !$('#visor').hidden) $('#visor').hidden = true; });
 $('#nFiltro').addEventListener('click', e => { const b = e.target.closest('[data-f]'); if (b) { sesion.filtro = b.dataset.f; pintarSesion(); } });
 $('#nCarpeta').addEventListener('click', e => { const b = e.target.closest('[data-c]'); if (b) { sesion.carpeta = b.dataset.c; pintarSesion(); } });
 $('#nCancelar').onclick = () => { const id = sesion?.id; sesion = null; id ? abrirDoc(id) : mostrar(null); };
@@ -383,6 +441,7 @@ $('#nGuardar').onclick = async () => {
     const paginas = [], paraLeer = [];
     for (const p of sesion.paginas) {
       if (p.guardada) { paginas.push({ blob: p.guardada.blob, w: p.guardada.w, h: p.guardada.h }); continue; }
+      if (p.final) { paginas.push({ blob: await aBlob(p.final), w: p.final.width, h: p.final.height }); continue; }
       const c = aplicarFiltro(p.base);
       paginas.push({ blob: await aBlob(c), w: c.width, h: c.height }); paraLeer.push(c);
     }
@@ -390,7 +449,7 @@ $('#nGuardar').onclick = async () => {
     const datos = sesion.datos ? { ...(ant.datos || {}), tipo: $('#xTipo').value.trim(), especialidad: $('#xEsp').value.trim(), medico: $('#xMedico').value.trim(), centro: $('#xCentro').value.trim(), proxima: $('#xProx').value } : null;
     const doc = { id: sesion.id || (Date.now().toString(36) + crypto.getRandomValues(new Uint32Array(1))[0].toString(36)), creado: sesion.creado || Date.now(),
       titulo, carpeta: sesion.carpeta, fecha: $('#nFecha').value || hoyISO(), nota: $('#nNota').value.trim(), cita, paginas, pdf: sesion.pdf || null,
-      pdfNombre: sesion.pdf?.name, miniatura: sesion.pdf ? (ant.miniatura || ICONO_PDF) : primera.base ? vistaPagina(primera) : ant.miniatura,
+      pdfNombre: sesion.pdf?.name, miniatura: sesion.pdf ? (ant.miniatura || ICONO_PDF) : primera.guardada ? (primera.guardada === ant.paginas?.[0] ? ant.miniatura : await miniDeBlob(primera.guardada.blob)) : vistaPagina(primera),
       tituloAuto: !$('#nTitulo').value.trim(), texto: paraLeer.length ? '' : ant.texto || '', datos: datos || ant.datos || null, driveId: ant.driveId, subido: false };
     await guardarDoc(doc);
     const citaCambiada = cita && JSON.stringify(cita) !== JSON.stringify(ant.cita), leerElPdf = sesion.pdf && !ant.texto;
@@ -454,7 +513,8 @@ async function abrirDoc(id, avisarCita) {
   if (P.cita) { $('#vIcs').onclick = () => compartirIcs(P); $('#vGcal').href = enlaceGoogle(P); }
   $('#vPaginas').innerHTML = '';
   if (P.pdf) { const u = URL.createObjectURL(P.pdf); $('#vPaginas').innerHTML = `<p><a class="btn" href="${u}" target="_blank" rel="noopener">Abrir el PDF a pantalla completa</a></p><iframe class="pdfvista" src="${u}" title="PDF"></iframe>`; }
-  P.paginas.forEach(p => { const img = new Image(); img.src = URL.createObjectURL(p.blob); $('#vPaginas').appendChild(img); });
+  const urls = P.paginas.map(p => URL.createObjectURL(p.blob));
+  urls.forEach((u, i) => { const img = new Image(); img.src = u; img.alt = 'Página ' + (i + 1); img.onclick = () => visor(urls, i); $('#vPaginas').appendChild(img); });
   $('#vTexto').innerHTML = P.texto ? `<details><summary>Ver el texto leído</summary><pre>${esc(P.texto)}</pre></details>` : '';
   mostrar('pVer');
 }

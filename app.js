@@ -172,7 +172,7 @@ function pintar() {
     return `<button class="chip ${filtro === c.id ? 'on' : ''}" data-c="${c.id}">${c.ico} ${esc(c.nombre)}<span class="n">${n}</span></button>`;
   }).join('');
   const hoy = hoyISO();
-  const prox = docs.map(d => ({ d, f: d.cita?.fecha || d.datos?.proxima, h: d.cita?.hora || '' })).filter(x => x.f && x.f >= hoy).sort((a, b) => (a.f + a.h).localeCompare(b.f + b.h));
+  const prox = docs.map(d => ({ d, f: d.cita?.fecha || d.datos?.proxima, h: d.cita?.hora || d.datos?.proximaHora || '' })).filter(x => x.f && x.f >= hoy).sort((a, b) => (a.f + a.h).localeCompare(b.f + b.h));
   $('#proximas').innerHTML = prox.length && (filtro === 'todo' || filtro === 'Citas') && !q ? `<div class="citas"><h3>🩺 Próximas citas y revisiones</h3>${prox.slice(0, 4).map(({ d, f, h }) => {
     const dias = Math.round((new Date(f + 'T12:00') - new Date(hoy + 'T12:00')) / 864e5);
     const cuando = dias === 0 ? 'hoy' : dias === 1 ? 'mañana' : `en ${dias} días`;
@@ -252,7 +252,11 @@ function cargarImagen(file) {
 /* ---------- Recorte con 4 esquinas ---------- */
 let foto = null, esquinas = null;
 const esquinasPorDefecto = (w, h) => { const m = 0.06; return [[w * m, h * m], [w * (1 - m), h * m], [w * (1 - m), h * (1 - m)], [w * m, h * (1 - m)]]; };
-function abrirRecorte(canvas) { foto = canvas; esquinas = detectarPapel(canvas) || esquinasPorDefecto(canvas.width, canvas.height); mostrar('pRecorte'); dibujarRecorte(); }
+function abrirRecorte(canvas) {
+  foto = canvas; const det = detectarPapel(canvas); esquinas = det || esquinasPorDefecto(canvas.width, canvas.height);
+  $('#rEstado').innerHTML = det ? '✅ <b>Papel encontrado.</b> Revisa que los círculos estén justo en las esquinas.' : '⚠️ <b>No he encontrado bien el papel.</b> Arrastra los círculos a las esquinas (la lupa te ayuda).';
+  mostrar('pRecorte'); dibujarRecorte();
+}
 function dibujarRecorte() {
   const cv = $('#cvFoto'); cv.width = foto.width; cv.height = foto.height; cv.getContext('2d').drawImage(foto, 0, 0);
   const caja = $('#recorte'), k = Math.min(caja.parentElement.clientWidth / foto.width, window.innerHeight * 0.62 / foto.height);
@@ -434,10 +438,10 @@ async function abrirDoc(id, avisarCita) {
   const P = abierto, x = P.datos || {};
   $('#vTitulo').textContent = P.titulo;
   $('#vInfo').innerHTML = `<span class="tag" style="background:var(--${P.carpeta})">${esc(nombreCarpeta(P.carpeta))}</span>${fechaBonita(P.fecha)} · ${P.pdf ? 'PDF' : P.paginas.length + ' pág.'}${P.nota ? '<br>' + esc(P.nota) : ''}`;
-  const filas = [['Tipo', x.tipo], ['Especialidad', x.especialidad], ['Médico', x.medico], ['Centro', x.centro], ['Fecha que pone', fechaBonita(x.fecha)], ['Próxima revisión', x.proxima ? fechaBonita(x.proxima) : x.proximaTexto]].filter(f => f[1]);
+  const filas = [['Tipo', x.tipo], ['Especialidad', x.especialidad], ['Médico', x.medico], ['Centro', x.centro], ['Fecha que pone', fechaBonita(x.fecha)], ['Próxima cita o revisión', x.proxima ? fechaBonita(x.proxima) + (x.proximaHora ? ' · ' + x.proximaHora : '') : x.proximaTexto]].filter(f => f[1]);
   $('#vDatos').innerHTML = P.datos ? `<div class="caja"><b>🔎 Datos leídos</b>${filas.length ? filas.map(([k, v]) => `<div class="cita"><span class="nota">${k}</span><span>${esc(v)}</span></div>`).join('') : '<p class="nota">No he encontrado fechas ni datos claros. Puedes ponerlos en «Editar».</p>'}
     ${x.proxima && !P.cita ? `<div class="fila"><button class="btn" id="vIcsProx">📅 Recordarme la revisión</button></div>` : ''}<p class="nota">Si algo está mal, corrígelo en «Editar».</p></div>` : '';
-  if ($('#vIcsProx')) $('#vIcsProx').onclick = () => compartirIcs({ ...P, cita: { fecha: x.proxima, hora: '09:00', lugar: x.centro || '', aviso: 'both' }, titulo: 'Revisión ' + (x.especialidad || P.titulo) });
+  if ($('#vIcsProx')) $('#vIcsProx').onclick = () => compartirIcs({ ...P, cita: { fecha: x.proxima, hora: x.proximaHora || '09:00', lugar: x.centro || '', aviso: 'both' }, titulo: 'Revisión ' + (x.especialidad || P.titulo) });
   $('#vCitaCaja').innerHTML = P.cita ? `<div class="caja"><b>🩺 Cita: ${fechaBonita(P.cita.fecha)} a las ${esc(P.cita.hora)}</b>${P.cita.lugar ? '<br>' + esc(P.cita.lugar) : ''}
     <p class="nota">${avisarCita ? '<b>Paso que falta:</b> añade el aviso a tu calendario para que el móvil te lo recuerde.' : 'Añádela al calendario para que el móvil te avise.'}</p>
     <div class="fila"><button class="btn p" id="vIcs">📅 Calendario del iPhone</button><a class="btn" id="vGcal" target="_blank" rel="noopener noreferrer">Google Calendar</a></div></div>` : '';

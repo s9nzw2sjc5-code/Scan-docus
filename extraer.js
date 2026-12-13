@@ -18,8 +18,8 @@ const sinTildes = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').
 const ESPECIALIDADES = ['traumatología', 'cardiología', 'dermatología', 'ginecología', 'obstetricia', 'oftalmología', 'otorrinolaringología', 'otorrino', 'neurología', 'aparato digestivo', 'digestivo',
   'endocrinología', 'urología', 'neumología', 'reumatología', 'psiquiatría', 'psicología', 'pediatría', 'oncología', 'hematología', 'nefrología', 'alergología', 'rehabilitación', 'fisioterapia',
   'medicina del trabajo', 'vigilancia de la salud', 'medicina general', 'medicina familiar', 'atención primaria', 'urgencias', 'radiología', 'odontología', 'dentista', 'cirugía', 'análisis clínicos', 'mamografía', 'ecografía', 'resonancia'];
-const TIPOS = [['analitica', /anal[ií]tica|hemograma|bioqu[ií]mica|an[aá]lisis cl[ií]nico/], ['informe', /informe/], ['receta', /receta|prescripci[oó]n|posolog[ií]a/],
-  ['citación', /citaci[oó]n|cita previa|ha sido citad|su cita/], ['justificante', /justificante|certifica/], ['prueba de imagen', /radiograf[ií]a|resonancia|ecograf[ií]a|tac\b|mamograf[ií]a/],
+const TIPOS = [['citación', /citaci[oó]n|cita previa|cambio de cita|ha sido citad|su cita|datos de la cita/], ['analitica', /anal[ií]tica|hemograma|bioqu[ií]mica|an[aá]lisis cl[ií]nico/], ['informe', /informe/], ['receta', /receta|prescripci[oó]n|posolog[ií]a/],
+  ['justificante', /justificante|certifica/], ['prueba de imagen', /radiograf[ií]a|resonancia|ecograf[ií]a|tac\b|mamograf[ií]a/],
   ['factura', /factura|importe total|iva\b/], ['nómina', /n[oó]mina|salario base|devengos/], ['contrato', /contrato/], ['seguro', /p[oó]liza|aseguradora|seguro/]];
 
 function fechasEn(texto) {
@@ -38,13 +38,17 @@ function extraerDatos(texto) {
   // Próxima revisión / cita: fecha cerca de esas palabras
   const claves = /(proxima revision|proxima cita|revision|control|nueva cita|cita|citad[oa]|volver a consulta|seguimiento)/g; let m;
   while ((m = claves.exec(t))) { const f = fechas.find(f => f.pos > m.index && f.pos - m.index < 90); if (f && f.iso >= hoy) { datos.proxima = f.iso; break; } }
+  if (datos.proxima) { // hora de la cita: «Hora de la cita 08:50», «a las 10:00»
+    const h = /(?:hora[^0-9\n]{0,25}|a las\s*)(\d{1,2})[:.h](\d{2})/.exec(t) || /\b([01]?\d|2[0-3]):([0-5]\d)\b/.exec(t);
+    if (h && +h[1] < 24 && +h[2] < 60) datos.proximaHora = String(h[1]).padStart(2, '0') + ':' + h[2];
+  }
   if (!datos.proxima) { const r = /revision\s+en\s+(\d{1,2}|un|una|dos|tres|seis)\s+(mes|meses|semana|semanas|ano|anos)/.exec(t); if (r) datos.proximaTexto = r[0]; }
   const pasadas = fechas.filter(f => f.iso <= hoy && f.iso !== datos.proxima);
   if (pasadas.length) datos.fecha = pasadas.map(f => f.iso).sort().pop();
   datos.especialidad = ESPECIALIDADES.find(e => t.includes(sinTildes(e))) || '';
   datos.tipo = (TIPOS.find(([, re]) => re.test(t)) || [''])[0];
   const dr = /\b([Dd][Rr][Aa]?)\.?[ \t]+([A-ZÁÉÍÓÚÑ][a-záéíóúñ]+(?:[ \t]+[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+){0,2})/.exec(texto); if (dr) datos.medico = (dr[1].toLowerCase() === 'dra' ? 'Dra. ' : 'Dr. ') + dr[2].replace(/\s+/g, ' ').trim();
-  const centro = /\b(hospital|centro de salud|cl[ií]nica|policl[ií]nica|consultorio|mutua)\s+([^\n,.]{3,60})/i.exec(texto); if (centro) datos.centro = (centro[1] + ' ' + centro[2]).replace(/\s+/g, ' ').trim();
+  const centro = /\b(hospital|centro de salud|cl[ií]nica|policl[ií]nica|consultorio|mutua)\s+([^\n,.\d]{3,60})/i.exec(texto); if (centro) datos.centro = (centro[1] + ' ' + centro[2]).replace(/\s+/g, ' ').trim();
   return datos;
 }
 

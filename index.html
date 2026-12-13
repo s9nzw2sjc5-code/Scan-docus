@@ -228,6 +228,8 @@ main{padding:4px 16px 130px}
   <div class="cuerpo">
     <div class="caja"><b>🔒 Cómo se protegen tus papeles</b>
       <p class="nota">Todo va cifrado (AES-256) con una clave que solo se abre con tu PIN. La app se bloquea sola si la dejas 2 minutos. El texto se lee dentro del móvil: no se envía a ningún sitio.</p>
+      <label for="selMantener">Pedir el PIN</label><select id="selMantener"><option value="0">Cada vez que abro la app</option><option value="1">Si llevo 1 día sin usarla</option><option value="7">Si llevo 7 días sin usarla</option><option value="30">Si llevo 30 días sin usarla</option></select>
+      <p class="nota" style="margin:6px 0 12px">Mientras no pase ese tiempo, entras directa. El botón 🔒 cierra la sesión al momento.</p>
       <div class="fila" style="margin-bottom:0"><button class="btn" id="bCambiarPin">Cambiar PIN</button><button class="btn" id="bVerClave">Ver clave de recuperación</button></div></div>
     <div class="caja" id="driveCaja"></div>
     <div class="caja" id="papeleraCaja"></div>

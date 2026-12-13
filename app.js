@@ -85,8 +85,26 @@ document.addEventListener('click', async e => {
 });
 
 /* ---------- PIN y bloqueo ---------- */
+/* Seguir dentro: la clave de datos se guarda en este móvil como clave NO exportable de WebCrypto
+   (el navegador la usa pero nunca deja leerla ni copiarla). Caduca tras N días sin abrir la app. */
+const diasMantener = async () => { const v = await Ajustes.leer('mantenerDias'); return v === undefined ? 7 : v; };
+async function guardarSesion() {
+  const dias = await diasMantener();
+  if (dias > 0 && Cifrado.clave) await Ajustes.poner('sesion', { clave: Cifrado.clave, ultimo: Date.now() }).catch(() => {});
+  else await Ajustes.poner('sesion', null);
+}
+async function recordarSesion() {
+  try {
+    const s = await Ajustes.leer('sesion'), dias = await diasMantener();
+    if (!s || !s.clave || !dias || Date.now() - s.ultimo > dias * 864e5) { if (s) await Ajustes.poner('sesion', null); return false; }
+    Cifrado.clave = s.clave; await desbloqueada(); return true;
+  } catch (e) { return false; }
+}
+const olvidarSesion = () => Ajustes.poner('sesion', null).catch(() => {});
 async function inicio() {
   await Ajustes.abrir();
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if (await recordarSesion()) return;
   pantallaPin((await Ajustes.leer('llave')) ? 'abrir' : 'crear');
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }
@@ -143,8 +161,12 @@ document.addEventListener('click', async e => {
   if (id === 'claveHecho') { if ($('#claveOk') && !$('#claveOk').checked) return alert('Marca la casilla cuando la tengas guardada.'); if (docs.length || !$('#claveOk')) mostrar('pAjustes'); else await desbloqueada(); }
   if (id === 'claveCopiar') { try { await navigator.clipboard.writeText($('#claveTexto').textContent); e.target.textContent = 'Copiada ✓'; } catch (x) {} }
   if (id === 'copiarEnlace') { try { await navigator.clipboard.writeText(location.href.split('#')[0]); e.target.textContent = 'Copiado ✓ Ahora pégalo en Safari'; } catch (x) {} }
-  if (id === 'bBloquear') location.reload();
-  if (id === 'bAjustes') { mostrar('pAjustes'); pintarDrive(); }
+  if (id === 'bBloquear') { await olvidarSesion(); location.reload(); }
+  if (id === 'bAjustes') { mostrar('pAjustes'); pintarDrive(); $('#selMantener').value = String(await diasMantener()); }
+});
+document.addEventListener('change', async e => {
+  if (e.target.id !== 'selMantener') return;
+  await Ajustes.poner('mantenerDias', +e.target.value); await guardarSesion();
 });
 document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'pin1' && $('#pinOk')) $('#pinOk').click(); });
 function mostrarClave(texto, primera) {
@@ -156,6 +178,7 @@ function mostrarClave(texto, primera) {
   mostrar('pPin');
 }
 async function desbloqueada() {
+  await guardarSesion();
   await recargar(); await vaciarCaducados(false); await recargar(); mostrar(null);
   const instalada = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone;
   try { if (navigator.storage?.persist) await navigator.storage.persist(); } catch (e) {}
@@ -166,8 +189,13 @@ async function desbloqueada() {
 // Bloqueo automático: al volver tras 2 minutos fuera, pide el PIN otra vez.
 let salida = 0;
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) salida = Date.now();
-  else if (Cifrado.clave && salida && Date.now() - salida > 120000) location.reload();
+  if (document.hidden) { salida = Date.now(); return; }
+  if (!Cifrado.clave || !salida) return;
+  diasMantener().then(async dias => {
+    if (!dias) { if (Date.now() - salida > 120000) location.reload(); return; }
+    const s = await Ajustes.leer('sesion');
+    if (!s || Date.now() - s.ultimo > dias * 864e5) { await olvidarSesion(); location.reload(); } else guardarSesion();
+  });
 });
 
 /* ---------- Lista principal ---------- */

@@ -101,13 +101,70 @@ input[type=text],input[type=date],input[type=time],select,textarea{width:100%;pa
 .nota{font-size:13px;color:var(--gris)}
 .cargando{position:fixed;inset:0;background:rgba(255,255,255,.75);z-index:50;display:none;align-items:center;justify-content:center;font-weight:600}
 .cargando.on{display:flex}
+
+/* ===== Aspecto v2 ===== */
+:root{--verde:#1f6f5c;--verde2:#e3f1ec;--tinta:#18241f;--gris:#68756f;--linea:#e6e9e4;--fondo:#f6f4ef;--rojo:#c0442f;
+  --Trabajo:#4a6fd1;--Salud:#e0607e;--Casa:#e39a3b;--Citas:#8a5cd6;
+  --Trabajo-s:#e9eefc;--Salud-s:#fde9ee;--Casa-s:#fdf1e1;--Citas-s:#f1eafc;--sombra:0 1px 2px rgba(24,36,31,.06),0 6px 18px rgba(24,36,31,.06)}
+html,body{background:var(--fondo);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,sans-serif}
+header{background:var(--fondo);padding:0 0 4px}
+.portada{background:linear-gradient(150deg,#1f6f5c 0%,#2b8a72 55%,#59a98c 100%);color:#fff;padding:calc(env(safe-area-inset-top) + 16px) 18px 18px;border-radius:0 0 26px 26px;box-shadow:0 8px 24px rgba(31,111,92,.25)}
+.portada h1{font:700 32px/1.05 -apple-system,"SF Pro Display",system-ui,sans-serif;letter-spacing:-.02em;margin:0 0 14px}
+.saludo{margin:0 0 2px;opacity:.85;font-size:15px}
+.acciones{display:flex;gap:8px}
+.redondo{width:42px;height:42px;border-radius:50%;border:0;background:rgba(255,255,255,.18);font-size:18px;backdrop-filter:blur(6px)}
+.pregunta{position:relative;margin:0}
+.pregunta input{width:100%;border:0;border-radius:14px;padding:13px 14px 13px 42px;background:#fff;color:var(--tinta);font-size:16px;box-shadow:0 2px 8px rgba(0,0,0,.08)}
+.lupaIco{position:absolute;left:14px;top:50%;transform:translateY(-50%);font-size:16px;opacity:.55}
+.chips{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:16px 16px 4px;overflow:visible}
+.chip{border:0;border-radius:18px;padding:14px;text-align:left;display:flex;flex-direction:column;gap:6px;min-height:92px;box-shadow:var(--sombra);background:#fff;position:relative}
+.chip .ico{font-size:26px;line-height:1}
+.chip .nom{font-weight:650;font-size:16px}
+.chip .n{position:absolute;top:12px;right:14px;font-weight:700;font-size:15px;opacity:.7;margin:0}
+.chip.on{outline:3px solid currentColor;outline-offset:-3px;background:#fff;color:inherit}
+.chip.todo{grid-column:1/-1;min-height:0;flex-direction:row;align-items:center;padding:10px 14px;background:transparent;box-shadow:none;color:var(--gris);font-size:14px}
+.chip.todo.on{outline:0;color:var(--tinta);font-weight:600}
+.chip.todo .n{position:static}
+main{padding:4px 16px 130px}
+.citas{border:0;border-radius:18px;background:var(--Citas-s);box-shadow:none;padding:14px 16px}
+.citas h3{color:var(--Citas);font-size:15px}
+.cita{padding:8px 0;border-top:1px solid rgba(138,92,214,.15)}
+.citas .cita:first-of-type{border-top:0}
+.lista{gap:10px}
+.doc{border:0;border-radius:18px;padding:12px;box-shadow:var(--sombra);gap:14px}
+.doc img{width:54px;height:70px;border-radius:10px;border:0;box-shadow:0 1px 4px rgba(0,0,0,.15)}
+.doc .t{font-size:16px;font-weight:650}
+.tag{background:var(--Casa-s);color:#000;font-weight:600;border-radius:999px;padding:2px 9px}
+.tagTrabajo{background:var(--Trabajo-s);color:var(--Trabajo)}.tagSalud{background:var(--Salud-s);color:#c23d5e}.tagCasa{background:var(--Casa-s);color:#b06d14}.tagCitas{background:var(--Citas-s);color:var(--Citas)}
+.seccion{font-size:13px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--gris);margin:18px 2px 4px}
+.fab{background:linear-gradient(135deg,#1f6f5c,#2f9a7d);padding:17px 30px;font-size:17px;box-shadow:0 10px 26px rgba(31,111,92,.4);border-radius:22px}
+.menuAdd{border:0;border-radius:22px;box-shadow:0 18px 40px rgba(0,0,0,.22);padding:8px}
+.menuAdd button{border-radius:14px;padding:14px}
+.menuAdd button+button{border-top:0}
+.menuAdd button:active{background:var(--verde2)}
+.respuesta{background:#fff;border:0;border-left:5px solid var(--verde);border-radius:16px;box-shadow:var(--sombra);padding:14px 16px}
+.aviso{border:0;border-radius:16px;background:#fff6e6}
+.caja{border:0;border-radius:18px;box-shadow:var(--sombra)}
+.barra{border-bottom:0;box-shadow:0 1px 0 var(--linea)}
+.btn{border-radius:12px}
+.btn.p{background:var(--verde);border-color:var(--verde)}
+.seg button{border-radius:16px;border-width:2px}
+.pantalla#pPin{background:linear-gradient(165deg,#1f6f5c 0%,#2b8a72 55%,#59a98c 100%);color:#fff}
+.pin .nota,.pin .check{color:rgba(255,255,255,.92)}.pin .enlace{color:#fff}.pin .error{color:#ffe1d8}.pin .btn.p{background:#fff;color:#1f6f5c;border-color:#fff}.pin .clave{color:var(--tinta)}
+.pin{padding-top:calc(env(safe-area-inset-top) + 30px)}
+.pin h2{color:#fff;font-size:28px;margin:0 0 6px}
+.pin input,.pin textarea{border:0;box-shadow:var(--sombra);border-radius:14px}
+.avisoPin{background:rgba(255,255,255,.95);color:#5a3b00;border-radius:14px;padding:12px 14px;margin:0 0 14px;font-size:15px;line-height:1.4;text-align:left}
+.avisoPin .btn{color:var(--verde)!important;background:#fff;border:1px solid var(--verde)}
 </style>
 </head>
 <body>
 <header>
-  <div class="cabeza"><h1>📄 Papeles</h1><span><button class="btn" id="bAjustes" aria-label="Ajustes">⚙️</button> <button class="btn" id="bBloquear" aria-label="Bloquear">🔒</button></span></div>
-  <form id="formPregunta" class="pregunta"><input id="pregunta" type="search" placeholder="Pregunta: ¿cuándo fue mi última revisión de…?" enterkeyhint="search"><button class="btn p">Preguntar</button></form>
-  <input class="buscar" id="buscar" type="search" placeholder="Buscar por nombre o nota…">
+  <div class="portada">
+    <div class="cabeza"><div><p class="saludo" id="saludo">Hola</p><h1>Papeles</h1></div><span class="acciones"><button class="redondo" id="bAjustes" aria-label="Seguridad y copias">⚙️</button><button class="redondo" id="bBloquear" aria-label="Bloquear">🔒</button></span></div>
+    <form id="formPregunta" class="pregunta"><span class="lupaIco" aria-hidden="true">🔍</span><input id="pregunta" type="search" placeholder="Busca o pregunta: ¿última revisión de…?" enterkeyhint="search" autocomplete="off"></form>
+  </div>
+  <input class="buscar" id="buscar" type="hidden">
   <div class="chips" id="chips"></div>
 </header>
 <main>

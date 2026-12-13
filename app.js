@@ -90,16 +90,22 @@ async function inicio() {
   pantallaPin((await Ajustes.leer('llave')) ? 'abrir' : 'crear');
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }
+function avisoInstalar() {
+  const ios = /iPhone|iPad/.test(navigator.userAgent), instalada = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  if (!ios || instalada) return '';
+  if (/CriOS|FxiOS|EdgiOS|GSA\//.test(navigator.userAgent)) return `<div class="avisoPin">⚠️ <b>Ábrela en Safari.</b> En el iPhone, Chrome no puede instalarla y lo que guardes aquí no pasa a Safari ni a la app. Copia el enlace y pégalo en Safari.<button class="btn" id="copiarEnlace" style="display:block;margin-top:10px">Copiar enlace</button></div>`;
+  return `<div class="avisoPin">📲 <b>Primero instálala:</b> botón Compartir ⬆️ → «Añadir a pantalla de inicio», y ábrela desde ese icono. Safari y la app guardan los datos por separado.</div>`;
+}
 function pantallaPin(modo) {
   const c = $('#pinCuerpo');
   if (modo === 'abrir') c.innerHTML = `<h2>🔒 Papeles</h2><p class="nota">Escribe tu PIN para abrir tus documentos.</p>
     <input id="pin1" type="password" inputmode="numeric" autocomplete="current-password" placeholder="PIN"><button class="btn p ancho" id="pinOk">Abrir</button><p class="error" id="pinError"></p>
     <p class="nota"><button class="enlace" id="pinOlvido">He olvidado el PIN</button></p>`;
-  else if (modo === 'crear') c.innerHTML = `<h2>🔒 Protege tus papeles</h2><p class="nota">Todo lo que guardes irá cifrado con este PIN. Usa al menos 6 cifras y que no sea tu fecha de nacimiento.</p>
+  else if (modo === 'crear') c.innerHTML = `${avisoInstalar()}<h2>🔒 Protege tus papeles</h2><p class="nota">Todo lo que guardes irá cifrado con este PIN. Usa al menos 6 cifras y que no sea tu fecha de nacimiento.</p>
     <input id="pin1" type="password" inputmode="numeric" autocomplete="new-password" placeholder="PIN nuevo"><input id="pin2" type="password" inputmode="numeric" autocomplete="new-password" placeholder="Repite el PIN">
     <button class="btn p ancho" id="pinCrear">Crear PIN</button><p class="error" id="pinError"></p>
     <p class="nota"><button class="enlace" id="pinRecuperar">Ya usaba Papeles en otro móvil: tengo mi clave de recuperación</button></p>`;
-  else c.innerHTML = `<h2>🔑 Recuperar</h2><p class="nota">Escribe tu clave de recuperación (52 letras y números) y elige un PIN para este móvil. Después podrás traer tus documentos de Drive o de una copia.</p>
+  else c.innerHTML = `${avisoInstalar()}<h2>🔑 Recuperar</h2><p class="nota">Escribe tu clave de recuperación (52 letras y números) y elige un PIN para este móvil. Después podrás traer tus documentos de Drive o de una copia.</p>
     <textarea id="clave" rows="3" placeholder="XXXX-XXXX-…" autocapitalize="characters" autocomplete="off" spellcheck="false"></textarea>
     <input id="pin1" type="password" inputmode="numeric" placeholder="PIN nuevo"><input id="pin2" type="password" inputmode="numeric" placeholder="Repite el PIN">
     <button class="btn p ancho" id="pinConClave">Recuperar</button><p class="error" id="pinError"></p><p class="nota"><button class="enlace" id="pinVolver">Volver</button></p>`;
@@ -136,6 +142,7 @@ document.addEventListener('click', async e => {
   }
   if (id === 'claveHecho') { if ($('#claveOk') && !$('#claveOk').checked) return alert('Marca la casilla cuando la tengas guardada.'); if (docs.length || !$('#claveOk')) mostrar('pAjustes'); else await desbloqueada(); }
   if (id === 'claveCopiar') { try { await navigator.clipboard.writeText($('#claveTexto').textContent); e.target.textContent = 'Copiada ✓'; } catch (x) {} }
+  if (id === 'copiarEnlace') { try { await navigator.clipboard.writeText(location.href.split('#')[0]); e.target.textContent = 'Copiado ✓ Ahora pégalo en Safari'; } catch (x) {} }
   if (id === 'bBloquear') location.reload();
   if (id === 'bAjustes') { mostrar('pAjustes'); pintarDrive(); }
 });
@@ -166,11 +173,9 @@ document.addEventListener('visibilitychange', () => {
 function pintar() {
   pintarDrive();
   const q = $('#buscar').value.trim();
-  const chips = [{ id: 'todo', nombre: 'Todo', ico: '' }, ...CARPETAS];
-  $('#chips').innerHTML = chips.map(c => {
-    const n = c.id === 'todo' ? docs.length : docs.filter(d => d.carpeta === c.id).length;
-    return `<button class="chip ${filtro === c.id ? 'on' : ''}" data-c="${c.id}">${c.ico} ${esc(c.nombre)}<span class="n">${n}</span></button>`;
-  }).join('');
+  $('#chips').innerHTML = CARPETAS.map(c => `<button class="chip ${filtro === c.id ? 'on' : ''}" data-c="${c.id}" style="background:var(--${c.id}-s);color:var(--${c.id})"><span class="ico">${c.ico}</span><span class="nom" style="color:var(--tinta)">${esc(c.nombre)}</span><span class="n">${docs.filter(d => d.carpeta === c.id).length}</span></button>`).join('')
+    + `<button class="chip todo ${filtro === 'todo' ? 'on' : ''}" data-c="todo">${filtro === 'todo' ? 'Viendo todos los documentos' : '‹ Ver todos'} <span class="n">${docs.length}</span></button>`;
+  const h = new Date().getHours(); $('#saludo').textContent = h < 13 ? 'Buenos días' : h < 21 ? 'Buenas tardes' : 'Buenas noches';
   const hoy = hoyISO();
   const prox = docs.map(d => ({ d, f: d.cita?.fecha || d.datos?.proxima, h: d.cita?.hora || d.datos?.proximaHora || '' })).filter(x => x.f && x.f >= hoy).sort((a, b) => (a.f + a.h).localeCompare(b.f + b.h));
   $('#proximas').innerHTML = prox.length && (filtro === 'todo' || filtro === 'Citas') && !q ? `<div class="citas"><h3>🩺 Próximas citas y revisiones</h3>${prox.slice(0, 4).map(({ d, f, h }) => {
@@ -180,24 +185,25 @@ function pintar() {
   }).join('')}</div>` : '';
   let lista = docs.filter(d => filtro === 'todo' || d.carpeta === filtro);
   if (q) lista = lista.filter(d => sinTildes([d.titulo, d.nota, d.cita?.lugar, d.texto, d.datos?.especialidad, d.datos?.medico, d.datos?.centro].join(' ')).includes(sinTildes(q)));
-  $('#lista').innerHTML = lista.length ? lista.map(d => `
+  $('#lista').innerHTML = (lista.length ? `<div class="seccion">${filtro === 'todo' ? 'Recientes' : esc(nombreCarpeta(filtro))}</div>` : '') + (lista.length ? lista.map(d => `
     <button class="doc" data-id="${esc(d.id)}">
       <img src="${imgSegura(d.miniatura)}" alt="">
       <span><span class="t">${esc(d.titulo)}</span><br>
-      <span class="m"><span class="tag" style="background:var(--${d.carpeta})">${esc(nombreCarpeta(d.carpeta))}</span>${fechaBonita(d.datos?.fecha || d.fecha)} · ${d.esPdf ? 'PDF' : d.nPag + ' pág.'}${Drive.conectado ? (d.subido ? ' · ☁️' : ' · ⏳') : ''}</span>
+      <span class="m"><span class="tag tag${d.carpeta}">${esc(nombreCarpeta(d.carpeta))}</span>${fechaBonita(d.datos?.fecha || d.fecha)} · ${d.esPdf ? 'PDF' : d.nPag + ' pág.'}${Drive.conectado ? (d.subido ? ' · ☁️' : ' · ⏳') : ''}</span>
       ${d.datos?.especialidad ? `<br><span class="m">${esc(d.datos.especialidad)}${d.datos.medico ? ' · ' + esc(d.datos.medico) : ''}</span>` : ''}</span>
     </button>`).join('')
-    : `<div class="vacio">${docs.length ? 'Nada por aquí con ese filtro.' : 'Aún no hay documentos.<br>Pulsa <b>＋ Añadir documento</b> para el primero.'}</div>`;
+    : `<div class="vacio">${docs.length ? 'Nada por aquí con ese filtro.' : 'Aún no hay documentos.<br>Pulsa <b>＋ Añadir documento</b> para el primero.'}</div>`);
 }
-$('#chips').addEventListener('click', e => { const b = e.target.closest('[data-c]'); if (b) { filtro = b.dataset.c; pintar(); } });
-$('#buscar').addEventListener('input', pintar);
+$('#chips').addEventListener('click', e => { const b = e.target.closest('[data-c]'); if (b) { filtro = filtro === b.dataset.c ? 'todo' : b.dataset.c; pintar(); } });
 $('#lista').addEventListener('click', e => { const b = e.target.closest('[data-id]'); if (b) abrirDoc(b.dataset.id); });
 $('#proximas').addEventListener('click', e => { const b = e.target.closest('[data-id]'); if (b) abrirDoc(b.dataset.id); });
 
 /* ---------- Preguntar ---------- */
+const esPregunta = q => /[¿?]|^(cu[aá]ndo|cu[aá]l|qu[eé]|d[oó]nde|tengo|me toca)\b|[uú]ltim|pr[oó]xim/i.test(q);
+$('#pregunta').addEventListener('input', () => { const q = $('#pregunta').value.trim(); $('#buscar').value = esPregunta(q) ? '' : q; if (!q) $('#respuesta').innerHTML = ''; pintar(); });
 $('#formPregunta').addEventListener('submit', e => {
-  e.preventDefault();
-  const q = $('#pregunta').value.trim(); if (!q) { $('#respuesta').innerHTML = ''; return; }
+  e.preventDefault(); $('#pregunta').blur();
+  const q = $('#pregunta').value.trim(); if (!q || !esPregunta(q)) { $('#respuesta').innerHTML = ''; return; }
   const r = responder(q, docs);
   $('#respuesta').innerHTML = `<div class="respuesta"><b>${esc(r.texto)}</b>${r.docs.slice(0, 5).map(d => `<div class="cita" data-id="${esc(d.id)}"><span>${esc(d.titulo)}</span><span class="nota">${fechaBonita(d.datos?.fecha || d.fecha)}</span></div>`).join('')}</div>`;
 });
@@ -437,7 +443,7 @@ async function abrirDoc(id, avisarCita) {
   try { abierto = await descifrarDoc(d); } finally { cargando(false); }
   const P = abierto, x = P.datos || {};
   $('#vTitulo').textContent = P.titulo;
-  $('#vInfo').innerHTML = `<span class="tag" style="background:var(--${P.carpeta})">${esc(nombreCarpeta(P.carpeta))}</span>${fechaBonita(P.fecha)} · ${P.pdf ? 'PDF' : P.paginas.length + ' pág.'}${P.nota ? '<br>' + esc(P.nota) : ''}`;
+  $('#vInfo').innerHTML = `<span class="tag tag${P.carpeta}">${esc(nombreCarpeta(P.carpeta))}</span>${fechaBonita(P.fecha)} · ${P.pdf ? 'PDF' : P.paginas.length + ' pág.'}${P.nota ? '<br>' + esc(P.nota) : ''}`;
   const filas = [['Tipo', x.tipo], ['Especialidad', x.especialidad], ['Médico', x.medico], ['Centro', x.centro], ['Fecha que pone', fechaBonita(x.fecha)], ['Próxima cita o revisión', x.proxima ? fechaBonita(x.proxima) + (x.proximaHora ? ' · ' + x.proximaHora : '') : x.proximaTexto]].filter(f => f[1]);
   $('#vDatos').innerHTML = P.datos ? `<div class="caja"><b>🔎 Datos leídos</b>${filas.length ? filas.map(([k, v]) => `<div class="cita"><span class="nota">${k}</span><span>${esc(v)}</span></div>`).join('') : '<p class="nota">No he encontrado fechas ni datos claros. Puedes ponerlos en «Editar».</p>'}
     ${x.proxima && !P.cita ? `<div class="fila"><button class="btn" id="vIcsProx">📅 Recordarme la revisión</button></div>` : ''}<p class="nota">Si algo está mal, corrígelo en «Editar».</p></div>` : '';

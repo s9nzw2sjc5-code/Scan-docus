@@ -1,0 +1,550 @@
+'use strict';
+/* Papeles — escáner de documentos. Todo se guarda CIFRADO con tu PIN en el móvil y, si quieres, en tu Google Drive. */
+
+const CARPETAS = [
+  { id: 'Trabajo', nombre: 'Trabajo', ico: '💼' },
+  { id: 'Salud', nombre: 'Salud', ico: '❤️' },
+  { id: 'Casa', nombre: 'Casa', ico: '🏠' },
+  { id: 'Citas', nombre: 'Citas médicas', ico: '🩺' },
+];
+const ICONO_PDF = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 56 72"><rect width="56" height="72" fill="#fff"/><rect x="8" y="40" width="40" height="18" rx="3" fill="#b3402e"/><text x="28" y="53" font-family="Arial" font-size="12" font-weight="bold" fill="#fff" text-anchor="middle">PDF</text><path d="M10 12h36M10 20h36M10 28h24" stroke="#ccc" stroke-width="3"/></svg>');
+const nombreCarpeta = id => (CARPETAS.find(c => c.id === id) || {}).nombre || id;
+const $ = s => document.querySelector(s);
+const hoyISO = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
+const fechaBonita = iso => iso ? new Date(iso + 'T12:00').toLocaleDateString('es-ES', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const cargando = (on, txt) => { $('#cargando').classList.toggle('on', on); $('#cargando').textContent = txt || 'Un momento…'; };
+const aBlob = (c, q = 0.82) => new Promise(ok => c.toBlob(ok, 'image/jpeg', q));
+const imgSegura = u => /^data:image\/(jpeg|png|svg\+xml)[;,]/.test(u || '') ? u : ICONO_PDF;
+const carpetaSegura = c => CARPETAS.some(x => x.id === c) ? c : 'Casa';
+
+/* ---------- Almacén cifrado ---------- */
+// Registro en IndexedDB: { id, meta: cifrado(JSON), paginas: [{w,h,ct}], pdf: ct|null }
+const CAMPOS_META = ['id', 'creado', 'titulo', 'carpeta', 'fecha', 'nota', 'cita', 'miniatura', 'texto', 'datos', 'pdfNombre', 'driveId', 'subido', 'borrado', 'tituloAuto'];
+async function guardarDoc(plano) {
+  const meta = {}; CAMPOS_META.forEach(k => meta[k] = plano[k]);
+  const rec = { id: plano.id, meta: await Cifrado.cifrarJSON(meta), pdf: null, paginas: [] };
+  for (const p of plano.paginas) rec.paginas.push({ w: p.w, h: p.h, ct: await Cifrado.cifrar(new Uint8Array(await p.blob.arrayBuffer())) });
+  if (plano.pdf) rec.pdf = await Cifrado.cifrar(new Uint8Array(await plano.pdf.arrayBuffer()));
+  await Ajustes.op('docs', 'readwrite', s => s.put(rec));
+}
+async function actualizarMeta(d, cambios) { // cambia solo los datos, sin volver a cifrar las páginas
+  Object.assign(d, cambios);
+  const rec = await Ajustes.op('docs', 'readonly', s => s.get(d.id)); if (!rec) return;
+  const meta = {}; CAMPOS_META.forEach(k => meta[k] = d[k]);
+  rec.meta = await Cifrado.cifrarJSON(meta);
+  await Ajustes.op('docs', 'readwrite', s => s.put(rec));
+}
+async function cargarDocs() {
+  const recs = await Ajustes.op('docs', 'readonly', s => s.getAll()), out = [];
+  for (const r of recs) { try { const m = await Cifrado.descifrarJSON(r.meta); m.carpeta = carpetaSegura(m.carpeta); out.push({ ...m, nPag: r.paginas.length, esPdf: !!r.pdf }); } catch (e) { console.warn('doc ilegible', r.id); } }
+  return out;
+}
+async function descifrarDoc(d) {
+  const r = await Ajustes.op('docs', 'readonly', s => s.get(d.id));
+  const paginas = []; for (const p of r.paginas) paginas.push({ w: p.w, h: p.h, blob: new Blob([await Cifrado.descifrar(p.ct)], { type: 'image/jpeg' }) });
+  const pdf = r.pdf ? new File([await Cifrado.descifrar(r.pdf)], d.pdfNombre || (d.titulo + '.pdf'), { type: 'application/pdf' }) : null;
+  return { ...d, paginas, pdf };
+}
+// Paquete para Drive y copias: las partes YA van cifradas; sin tu clave no se puede leer nada.
+async function paquete(id) {
+  const r = await Ajustes.op('docs', 'readonly', s => s.get(id)), b = Cifrado.b64;
+  return JSON.stringify({ app: 'papeles', v: 2, id: r.id, meta: b(r.meta), pdf: r.pdf ? b(r.pdf) : null, paginas: r.paginas.map(p => ({ w: p.w, h: p.h, ct: b(p.ct) })) });
+}
+async function desempaquetar(json) {
+  const j = typeof json === 'string' ? JSON.parse(json) : json; if (j.app !== 'papeles' || j.v !== 2) throw new Error('No es un documento de Papeles');
+  const u = Cifrado.deB64, rec = { id: String(j.id), meta: u(j.meta), pdf: j.pdf ? u(j.pdf) : null, paginas: (j.paginas || []).map(p => ({ w: +p.w, h: +p.h, ct: u(p.ct) })) };
+  const meta = await Cifrado.descifrarJSON(rec.meta); // si la clave no es la buena, falla aquí
+  if (meta.id !== rec.id) throw new Error('Documento alterado');
+  await Ajustes.op('docs', 'readwrite', s => s.put(rec)); return meta;
+}
+
+/* ---------- Estado ---------- */
+let docs = [], filtro = 'todo', sesion = null, abierto = null;
+let papelera = [];
+async function recargar() {
+  const todos = (await cargarDocs()).sort((a, b) => (b.creado || 0) - (a.creado || 0));
+  docs = todos.filter(d => !d.borrado); papelera = todos.filter(d => d.borrado);
+  pintar(); pintarPapelera();
+}
+async function vaciarCaducados(todo) {
+  for (const d of papelera.filter(d => todo || Date.now() - d.borrado > 30 * 864e5)) {
+    if (d.driveId) { const cola = JSON.parse(localStorage.getItem('drive.borrar') || '[]'); cola.push(d.driveId); localStorage.setItem('drive.borrar', JSON.stringify(cola)); }
+    await Ajustes.op('docs', 'readwrite', s => s.delete(d.id));
+  }
+}
+function pintarPapelera() {
+  $('#papeleraCaja').innerHTML = `<b>🗑️ Papelera</b><p class="nota">${papelera.length ? 'Lo borrado se guarda 30 días por si te equivocas.' : 'Vacía. Lo que borres se guarda aquí 30 días.'}</p>` +
+    papelera.map(d => `<div class="cita"><span>${esc(d.titulo)}<br><span class="nota">borrado el ${fechaBonita(new Date(d.borrado).toISOString().slice(0, 10))}</span></span><button class="btn" data-restaurar="${esc(d.id)}">Recuperar</button></div>`).join('') +
+    (papelera.length ? '<div class="fila" style="margin-bottom:0"><button class="btn r" id="bVaciar">Vaciar papelera</button></div>' : '');
+}
+document.addEventListener('click', async e => {
+  const r = e.target.closest('[data-restaurar]');
+  if (r) { const d = papelera.find(x => x.id === r.dataset.restaurar); if (d) { await actualizarMeta(d, { borrado: null, subido: false }); await recargar(); sincronizar(); } }
+  if (e.target.id === 'bVaciar' && confirm('¿Borrar para siempre lo que hay en la papelera?')) { await vaciarCaducados(true); await recargar(); sincronizar(); }
+});
+
+/* ---------- PIN y bloqueo ---------- */
+async function inicio() {
+  await Ajustes.abrir();
+  pantallaPin((await Ajustes.leer('llave')) ? 'abrir' : 'crear');
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+function pantallaPin(modo) {
+  const c = $('#pinCuerpo');
+  if (modo === 'abrir') c.innerHTML = `<h2>🔒 Papeles</h2><p class="nota">Escribe tu PIN para abrir tus documentos.</p>
+    <input id="pin1" type="password" inputmode="numeric" autocomplete="current-password" placeholder="PIN"><button class="btn p ancho" id="pinOk">Abrir</button><p class="error" id="pinError"></p>
+    <p class="nota"><button class="enlace" id="pinOlvido">He olvidado el PIN</button></p>`;
+  else if (modo === 'crear') c.innerHTML = `<h2>🔒 Protege tus papeles</h2><p class="nota">Todo lo que guardes irá cifrado con este PIN. Usa al menos 6 cifras y que no sea tu fecha de nacimiento.</p>
+    <input id="pin1" type="password" inputmode="numeric" autocomplete="new-password" placeholder="PIN nuevo"><input id="pin2" type="password" inputmode="numeric" autocomplete="new-password" placeholder="Repite el PIN">
+    <button class="btn p ancho" id="pinCrear">Crear PIN</button><p class="error" id="pinError"></p>
+    <p class="nota"><button class="enlace" id="pinRecuperar">Ya usaba Papeles en otro móvil: tengo mi clave de recuperación</button></p>`;
+  else c.innerHTML = `<h2>🔑 Recuperar</h2><p class="nota">Escribe tu clave de recuperación (52 letras y números) y elige un PIN para este móvil. Después podrás traer tus documentos de Drive o de una copia.</p>
+    <textarea id="clave" rows="3" placeholder="XXXX-XXXX-…" autocapitalize="characters" autocomplete="off" spellcheck="false"></textarea>
+    <input id="pin1" type="password" inputmode="numeric" placeholder="PIN nuevo"><input id="pin2" type="password" inputmode="numeric" placeholder="Repite el PIN">
+    <button class="btn p ancho" id="pinConClave">Recuperar</button><p class="error" id="pinError"></p><p class="nota"><button class="enlace" id="pinVolver">Volver</button></p>`;
+  mostrar('pPin'); setTimeout(() => $('#pin1')?.focus(), 100);
+}
+const espera = () => { const n = +localStorage.getItem('pin.fallos') || 0, hasta = +localStorage.getItem('pin.hasta') || 0; return { n, s: Math.max(0, Math.ceil((hasta - Date.now()) / 1000)) }; };
+function pinValido(p1, p2) {
+  if (p1.length < 6) return 'El PIN debe tener al menos 6 caracteres.';
+  if (/^(\d)\1+$/.test(p1) || '01234567890123'.includes(p1) || '98765432109876'.includes(p1)) return 'Ese PIN es demasiado fácil de adivinar.';
+  if (p2 !== undefined && p1 !== p2) return 'Los dos PIN no coinciden.';
+  return '';
+}
+document.addEventListener('click', async e => {
+  const id = e.target.id, err = m => { const el = $('#pinError'); if (el) el.textContent = m; };
+  if (id === 'pinOk') {
+    const { n, s } = espera(); if (s) return err(`Demasiados intentos. Espera ${s} s.`);
+    cargando(true, 'Abriendo…');
+    try { await Cifrado.desbloquear($('#pin1').value); localStorage.removeItem('pin.fallos'); localStorage.removeItem('pin.hasta'); await desbloqueada(); }
+    catch (x) { const f = n + 1; localStorage.setItem('pin.fallos', f); if (f >= 5) localStorage.setItem('pin.hasta', Date.now() + 30000 * 2 ** (f - 5)); err('PIN incorrecto.'); $('#pin1').value = ''; }
+    finally { cargando(false); }
+  }
+  if (id === 'pinCrear') {
+    const m = pinValido($('#pin1').value, $('#pin2').value); if (m) return err(m);
+    cargando(true, 'Preparando el cifrado…');
+    try { mostrarClave(await Cifrado.preparar($('#pin1').value), true); } finally { cargando(false); }
+  }
+  if (id === 'pinRecuperar') pantallaPin('recuperar');
+  if (id === 'pinVolver') pantallaPin('crear');
+  if (id === 'pinOlvido') alert('Sin el PIN no se pueden abrir los documentos de este móvil (están cifrados).\n\nSi tienes tu clave de recuperación y copia en Drive o en un archivo: borra los datos de la app (Ajustes del iPhone › Safari › Avanzado › Datos de sitios web) y al abrirla elige «tengo mi clave de recuperación».');
+  if (id === 'pinConClave') {
+    const m = pinValido($('#pin1').value, $('#pin2').value); if (m) return err(m);
+    let raw; try { raw = Cifrado.deTexto($('#clave').value); } catch (x) { return err(x.message); }
+    cargando(true, 'Preparando…'); try { await Cifrado.preparar($('#pin1').value, raw); await desbloqueada(); } finally { cargando(false); }
+  }
+  if (id === 'claveHecho') { if ($('#claveOk') && !$('#claveOk').checked) return alert('Marca la casilla cuando la tengas guardada.'); if (docs.length || !$('#claveOk')) mostrar('pAjustes'); else await desbloqueada(); }
+  if (id === 'claveCopiar') { try { await navigator.clipboard.writeText($('#claveTexto').textContent); e.target.textContent = 'Copiada ✓'; } catch (x) {} }
+  if (id === 'bBloquear') location.reload();
+  if (id === 'bAjustes') { mostrar('pAjustes'); pintarDrive(); }
+});
+document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'pin1' && $('#pinOk')) $('#pinOk').click(); });
+function mostrarClave(texto, primera) {
+  $('#pinCuerpo').innerHTML = `<h2>🔑 Tu clave de recuperación</h2>
+    <p class="nota">${primera ? 'Es la única forma de abrir tus copias si cambias de móvil u olvidas el PIN. <b>Nadie más la tiene.</b> ' : ''}Apúntala en papel o guárdala en el llavero de contraseñas del iPhone. No la mandes por WhatsApp ni la guardes en Drive.</p>
+    <div class="clave" id="claveTexto">${esc(texto)}</div>
+    <button class="btn" id="claveCopiar">Copiar</button>
+    ${primera ? '<label class="check"><input type="checkbox" id="claveOk"> Ya la tengo guardada</label><button class="btn p ancho" id="claveHecho">Empezar</button>' : '<button class="btn p ancho" id="claveHecho">Cerrar</button>'}`;
+  mostrar('pPin');
+}
+async function desbloqueada() {
+  await recargar(); await vaciarCaducados(false); await recargar(); mostrar(null);
+  const instalada = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  try { if (navigator.storage?.persist) await navigator.storage.persist(); } catch (e) {}
+  $('#avisoGuardar').innerHTML = !instalada && /iPhone|iPad/.test(navigator.userAgent) ? `<div class="aviso"><b>Instálala antes de guardar nada:</b> Compartir ⬆️ → «Añadir a pantalla de inicio». Si la usas solo desde Safari, el iPhone puede borrar los documentos tras unas semanas sin abrirla.</div>` : '';
+  sincronizar(); window.addEventListener('online', sincronizar);
+}
+// Bloqueo automático: al volver tras 2 minutos fuera, pide el PIN otra vez.
+let salida = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) salida = Date.now();
+  else if (Cifrado.clave && salida && Date.now() - salida > 120000) location.reload();
+});
+
+/* ---------- Lista principal ---------- */
+function pintar() {
+  pintarDrive();
+  const q = $('#buscar').value.trim();
+  const chips = [{ id: 'todo', nombre: 'Todo', ico: '' }, ...CARPETAS];
+  $('#chips').innerHTML = chips.map(c => {
+    const n = c.id === 'todo' ? docs.length : docs.filter(d => d.carpeta === c.id).length;
+    return `<button class="chip ${filtro === c.id ? 'on' : ''}" data-c="${c.id}">${c.ico} ${esc(c.nombre)}<span class="n">${n}</span></button>`;
+  }).join('');
+  const hoy = hoyISO();
+  const prox = docs.map(d => ({ d, f: d.cita?.fecha || d.datos?.proxima, h: d.cita?.hora || '' })).filter(x => x.f && x.f >= hoy).sort((a, b) => (a.f + a.h).localeCompare(b.f + b.h));
+  $('#proximas').innerHTML = prox.length && (filtro === 'todo' || filtro === 'Citas') && !q ? `<div class="citas"><h3>🩺 Próximas citas y revisiones</h3>${prox.slice(0, 4).map(({ d, f, h }) => {
+    const dias = Math.round((new Date(f + 'T12:00') - new Date(hoy + 'T12:00')) / 864e5);
+    const cuando = dias === 0 ? 'hoy' : dias === 1 ? 'mañana' : `en ${dias} días`;
+    return `<div class="cita" data-id="${esc(d.id)}"><span><b>${esc(d.titulo)}</b><br><span class="nota">${fechaBonita(f)}${h ? ' · ' + esc(h) : ''}${d.cita?.lugar ? ' · ' + esc(d.cita.lugar) : ''}</span></span><span class="nota">${cuando}</span></div>`;
+  }).join('')}</div>` : '';
+  let lista = docs.filter(d => filtro === 'todo' || d.carpeta === filtro);
+  if (q) lista = lista.filter(d => sinTildes([d.titulo, d.nota, d.cita?.lugar, d.texto, d.datos?.especialidad, d.datos?.medico, d.datos?.centro].join(' ')).includes(sinTildes(q)));
+  $('#lista').innerHTML = lista.length ? lista.map(d => `
+    <button class="doc" data-id="${esc(d.id)}">
+      <img src="${imgSegura(d.miniatura)}" alt="">
+      <span><span class="t">${esc(d.titulo)}</span><br>
+      <span class="m"><span class="tag" style="background:var(--${d.carpeta})">${esc(nombreCarpeta(d.carpeta))}</span>${fechaBonita(d.datos?.fecha || d.fecha)} · ${d.esPdf ? 'PDF' : d.nPag + ' pág.'}${Drive.conectado ? (d.subido ? ' · ☁️' : ' · ⏳') : ''}</span>
+      ${d.datos?.especialidad ? `<br><span class="m">${esc(d.datos.especialidad)}${d.datos.medico ? ' · ' + esc(d.datos.medico) : ''}</span>` : ''}</span>
+    </button>`).join('')
+    : `<div class="vacio">${docs.length ? 'Nada por aquí con ese filtro.' : 'Aún no hay documentos.<br>Pulsa <b>＋ Añadir documento</b> para el primero.'}</div>`;
+}
+$('#chips').addEventListener('click', e => { const b = e.target.closest('[data-c]'); if (b) { filtro = b.dataset.c; pintar(); } });
+$('#buscar').addEventListener('input', pintar);
+$('#lista').addEventListener('click', e => { const b = e.target.closest('[data-id]'); if (b) abrirDoc(b.dataset.id); });
+$('#proximas').addEventListener('click', e => { const b = e.target.closest('[data-id]'); if (b) abrirDoc(b.dataset.id); });
+
+/* ---------- Preguntar ---------- */
+$('#formPregunta').addEventListener('submit', e => {
+  e.preventDefault();
+  const q = $('#pregunta').value.trim(); if (!q) { $('#respuesta').innerHTML = ''; return; }
+  const r = responder(q, docs);
+  $('#respuesta').innerHTML = `<div class="respuesta"><b>${esc(r.texto)}</b>${r.docs.slice(0, 5).map(d => `<div class="cita" data-id="${esc(d.id)}"><span>${esc(d.titulo)}</span><span class="nota">${fechaBonita(d.datos?.fecha || d.fecha)}</span></div>`).join('')}</div>`;
+});
+$('#respuesta').addEventListener('click', e => { const b = e.target.closest('[data-id]'); if (b) abrirDoc(b.dataset.id); });
+
+/* ---------- Añadir: cámara, fotos o archivo ---------- */
+const menu = $('#menuAdd');
+let destinoFotos = null, colaFotos = [];
+$('#bEscanear').onclick = e => { e.stopPropagation(); menu.hidden = !menu.hidden; };
+document.addEventListener('click', e => { if (!menu.hidden && !menu.contains(e.target) && e.target.id !== 'bEscanear') menu.hidden = true; });
+$('#aCamara').onclick = () => { menu.hidden = true; destinoFotos = 'nuevo'; $('#fCamara').click(); };
+$('#aFotos').onclick = () => { menu.hidden = true; destinoFotos = 'nuevo'; $('#fGaleria').click(); };
+$('#aArchivo').onclick = () => { menu.hidden = true; $('#fArchivo').click(); };
+$('#nMasCamara').onclick = () => { destinoFotos = 'mas'; $('#fCamara').click(); };
+$('#nMasGaleria').onclick = () => { destinoFotos = 'mas'; $('#fGaleria').click(); };
+$('#fCamara').onchange = e => recibirFotos(e.target);
+$('#fGaleria').onchange = e => recibirFotos(e.target);
+$('#fArchivo').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  if (f.type.startsWith('image/')) { nuevaSesion(); colaFotos = [f]; siguienteFoto(); return; }
+  if (f.type !== 'application/pdf' && !/\.pdf$/i.test(f.name)) { alert('Solo PDF o fotos.'); return; }
+  nuevaSesion(); sesion.pdf = f; $('#nTitulo').value = f.name.replace(/\.pdf$/i, '');
+  mostrar('pNuevo'); pintarSesion();
+};
+async function recibirFotos(input) {
+  const files = [...input.files]; input.value = '';
+  if (!files.length) return;
+  if (destinoFotos === 'nuevo' || !sesion) nuevaSesion();
+  colaFotos = files; siguienteFoto();
+}
+async function siguienteFoto() {
+  const f = colaFotos.shift();
+  if (!f) { mostrar('pNuevo'); pintarSesion(); return; }
+  cargando(true);
+  try { await abrirRecorte(await cargarImagen(f)); }
+  catch (err) { alert('No he podido abrir esa foto: ' + err.message); siguienteFoto(); }
+  finally { cargando(false); }
+}
+function cargarImagen(file) {
+  return new Promise((ok, mal) => {
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = () => {
+      const MAX = 2600, k = Math.min(1, MAX / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url); ok(c);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); mal(new Error('formato no compatible')); };
+    img.src = url;
+  });
+}
+
+/* ---------- Recorte con 4 esquinas ---------- */
+let foto = null, esquinas = null;
+const esquinasPorDefecto = (w, h) => { const m = 0.06; return [[w * m, h * m], [w * (1 - m), h * m], [w * (1 - m), h * (1 - m)], [w * m, h * (1 - m)]]; };
+function abrirRecorte(canvas) { foto = canvas; esquinas = detectarPapel(canvas) || esquinasPorDefecto(canvas.width, canvas.height); mostrar('pRecorte'); dibujarRecorte(); }
+function dibujarRecorte() {
+  const cv = $('#cvFoto'); cv.width = foto.width; cv.height = foto.height; cv.getContext('2d').drawImage(foto, 0, 0);
+  const caja = $('#recorte'), k = Math.min(caja.parentElement.clientWidth / foto.width, window.innerHeight * 0.62 / foto.height);
+  caja.style.width = foto.width * k + 'px';
+  $('#svgMarco').setAttribute('viewBox', `0 0 ${foto.width} ${foto.height}`);
+  caja.querySelectorAll('.asa').forEach(a => a.remove());
+  esquinas.forEach((p, i) => { const a = document.createElement('div'); a.className = 'asa'; a.dataset.i = i; caja.appendChild(a); });
+  colocarAsas();
+}
+function colocarAsas() {
+  $('#recorte').querySelectorAll('.asa').forEach(a => { const p = esquinas[a.dataset.i]; a.style.left = (p[0] / foto.width * 100) + '%'; a.style.top = (p[1] / foto.height * 100) + '%'; });
+  $('#poly').setAttribute('points', esquinas.map(p => p.join(',')).join(' '));
+  $('#poly').setAttribute('stroke-width', Math.max(2, foto.width / 300));
+}
+// Lupa: muestra ampliada la zona de la esquina que arrastras (el dedo la tapa).
+function lupa([px, py]) {
+  const l = $('#lupa'), c = l.querySelector('canvas'), x = c.getContext('2d'), R = Math.max(40, foto.width / 14);
+  l.hidden = false; c.width = c.height = 240;
+  x.fillStyle = '#333'; x.fillRect(0, 0, 240, 240);
+  x.drawImage(foto, px - R, py - R, 2 * R, 2 * R, 0, 0, 240, 240);
+  x.strokeStyle = '#2f6b4f'; x.lineWidth = 2; x.beginPath(); x.moveTo(120, 100); x.lineTo(120, 140); x.moveTo(100, 120); x.lineTo(140, 120); x.stroke();
+  l.style.left = px < foto.width / 2 ? 'auto' : '12px'; l.style.right = px < foto.width / 2 ? '12px' : 'auto';
+}
+(function arrastre() {
+  const caja = $('#recorte'); let activa = null;
+  caja.addEventListener('pointerdown', e => {
+    const r = caja.getBoundingClientRect(), x = (e.clientX - r.left) / r.width * foto.width, y = (e.clientY - r.top) / r.height * foto.height;
+    let mejor = -1, dmin = Infinity; esquinas.forEach((p, i) => { const d = Math.hypot(p[0] - x, p[1] - y); if (d < dmin) { dmin = d; mejor = i; } });
+    if (dmin / foto.width * r.width < 60) { activa = mejor; caja.setPointerCapture(e.pointerId); e.preventDefault(); }
+  });
+  caja.addEventListener('pointermove', e => {
+    if (activa === null) return; const r = caja.getBoundingClientRect();
+    esquinas[activa] = [Math.max(0, Math.min(foto.width, (e.clientX - r.left) / r.width * foto.width)), Math.max(0, Math.min(foto.height, (e.clientY - r.top) / r.height * foto.height))];
+    colocarAsas(); lupa(esquinas[activa]);
+  });
+  const fin = () => { activa = null; $('#lupa').hidden = true; }; caja.addEventListener('pointerup', fin); caja.addEventListener('pointercancel', fin);
+})();
+$('#rGirar').onclick = () => {
+  const c = document.createElement('canvas'); c.width = foto.height; c.height = foto.width;
+  const x = c.getContext('2d'); x.translate(c.width, 0); x.rotate(Math.PI / 2); x.drawImage(foto, 0, 0);
+  const h = foto.height; esquinas = esquinas.map(([px, py]) => [h - py, px]); esquinas = [esquinas[3], esquinas[0], esquinas[1], esquinas[2]];
+  foto = c; dibujarRecorte();
+};
+$('#rTodo').onclick = () => { esquinas = [[0, 0], [foto.width, 0], [foto.width, foto.height], [0, foto.height]]; colocarAsas(); };
+$('#rCancelar').onclick = () => { colaFotos = []; if (sesion && sesion.paginas.length) { mostrar('pNuevo'); pintarSesion(); } else { sesion = null; mostrar(null); } };
+$('#rOk').onclick = () => { cargando(true); setTimeout(() => {
+  let aviso = '';
+  try { const base = enderezar(foto, esquinas); sesion.paginas.push({ base }); aviso = revisarFoto(base); } finally { cargando(false); }
+  if (aviso && confirm(aviso + '\n\n¿Quieres repetir la foto?')) { sesion.paginas.pop(); destinoFotos = 'mas'; $('#fCamara').click(); return; }
+  siguienteFoto(); }, 30); };
+// Avisa de reflejos fuertes o foto movida antes de guardar.
+function revisarFoto(c) {
+  const k = Math.min(1, 400 / Math.max(c.width, c.height)), t = document.createElement('canvas'); t.width = c.width * k | 0; t.height = c.height * k | 0;
+  const x = t.getContext('2d', { willReadFrequently: true }); x.drawImage(c, 0, 0, t.width, t.height);
+  const d = x.getImageData(0, 0, t.width, t.height).data, n = d.length / 4; let quemados = 0, borde = 0;
+  const L = new Float32Array(n); for (let i = 0; i < n; i++) { L[i] = d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11; if (d[i * 4] > 252 && d[i * 4 + 1] > 252 && d[i * 4 + 2] > 252) quemados++; }
+  for (let y = 1; y < t.height - 1; y++) for (let xx = 1; xx < t.width - 1; xx++) { const i = y * t.width + xx; borde += Math.abs(4 * L[i] - L[i - 1] - L[i + 1] - L[i - t.width] - L[i + t.width]); }
+  if (quemados / n > 0.04) return '💡 Hay un reflejo o brillo fuerte en la foto: puede que una parte no se lea. Prueba sin flash o inclinando un poco el móvil.';
+  if (borde / n < 2.2) return '📷 La foto parece movida o desenfocada.';
+  return '';
+}
+
+/* ---------- Nuevo / editar documento ---------- */
+const cacheFiltro = new WeakMap();
+function aplicarFiltro(base) {
+  if (sesion.filtro === 'color') return base;
+  let m = cacheFiltro.get(base); if (!m) cacheFiltro.set(base, m = {});
+  return m[sesion.filtro] || (m[sesion.filtro] = sesion.filtro === 'bn' ? blancoYNegro(filtroDocumento(base)) : filtroDocumento(base));
+}
+function girar90(c) { const o = document.createElement('canvas'); o.width = c.height; o.height = c.width; const x = o.getContext('2d'); x.translate(o.width, 0); x.rotate(Math.PI / 2); x.drawImage(c, 0, 0); return o; }
+function nuevaSesion(plano) {
+  sesion = plano ? { id: plano.id, creado: plano.creado, paginas: plano.paginas.map(p => ({ guardada: p })), pdf: plano.pdf, filtro: 'doc', datos: plano }
+                 : { id: null, paginas: [], filtro: 'doc', datos: null };
+  const d = sesion.datos || {};
+  $('#nTitulo').value = d.titulo || ''; $('#nFecha').value = d.fecha || hoyISO(); $('#nNota').value = d.nota || '';
+  sesion.carpeta = d.carpeta || (filtro !== 'todo' ? filtro : 'Salud');
+  $('#cFecha').value = d.cita?.fecha || ''; $('#cHora').value = d.cita?.hora || '09:00'; $('#cLugar').value = d.cita?.lugar || ''; $('#cAviso').value = d.cita?.aviso || 'both';
+  const x = d.datos || {}; $('#xTipo').value = x.tipo || ''; $('#xEsp').value = x.especialidad || ''; $('#xMedico').value = x.medico || ''; $('#xCentro').value = x.centro || ''; $('#xProx').value = x.proxima || '';
+  $('#nDatos').hidden = !plano;
+  $('#pNuevo .barra b').textContent = plano ? 'Editar documento' : 'Nuevo documento';
+}
+function vistaPagina(p) {
+  if (p.guardada) return p.guardada.url || (p.guardada.url = URL.createObjectURL(p.guardada.blob));
+  const c = aplicarFiltro(p.base), t = document.createElement('canvas'), k = 240 / Math.max(c.width, c.height);
+  t.width = c.width * k; t.height = c.height * k; t.getContext('2d').drawImage(c, 0, 0, t.width, t.height); return t.toDataURL('image/jpeg', 0.7);
+}
+function pintarSesion() {
+  const conPdf = !!sesion.pdf;
+  $('#nMasCamara').parentElement.style.display = conPdf ? 'none' : '';
+  $('#nPaginas').innerHTML = conPdf ? `<figure><img src="${ICONO_PDF}" alt="PDF"></figure><p class="nota">${esc(sesion.pdf.name || 'PDF')} · ${(sesion.pdf.size / 1048576).toFixed(1)} MB</p>`
+    : sesion.paginas.map((p, i) => `<figure><img src="${vistaPagina(p)}" alt="Página ${i + 1}"><button class="x" data-i="${i}" aria-label="Quitar página">✕</button>${p.base ? `<button class="g" data-g="${i}" aria-label="Girar página">↻</button>` : ''}${i > 0 ? `<button class="iz" data-iz="${i}" aria-label="Mover antes">‹</button>` : ''}</figure>`).join('');
+  $('#nFiltro').querySelectorAll('button').forEach(b => b.classList.toggle('p', b.dataset.f === sesion.filtro));
+  $('#nAspecto').style.display = sesion.paginas.some(p => p.base) ? '' : 'none';
+  $('#nCarpeta').innerHTML = CARPETAS.map(c => `<button data-c="${c.id}" class="${sesion.carpeta === c.id ? 'on' : ''}" style="color:var(--${c.id})">${c.ico} ${c.nombre}</button>`).join('');
+  $('#nCita').hidden = sesion.carpeta !== 'Citas';
+  $('#nGuardar').disabled = !sesion.paginas.length && !conPdf;
+}
+$('#nPaginas').addEventListener('click', e => {
+  const b = e.target.closest('.x'), g = e.target.closest('[data-g]'), iz = e.target.closest('[data-iz]');
+  if (b) sesion.paginas.splice(+b.dataset.i, 1);
+  else if (g) { const p = sesion.paginas[+g.dataset.g]; p.base = girar90(p.base); }
+  else if (iz) { const i = +iz.dataset.iz; [sesion.paginas[i - 1], sesion.paginas[i]] = [sesion.paginas[i], sesion.paginas[i - 1]]; }
+  else return;
+  pintarSesion();
+});
+$('#nFiltro').addEventListener('click', e => { const b = e.target.closest('[data-f]'); if (b) { sesion.filtro = b.dataset.f; pintarSesion(); } });
+$('#nCarpeta').addEventListener('click', e => { const b = e.target.closest('[data-c]'); if (b) { sesion.carpeta = b.dataset.c; pintarSesion(); } });
+$('#nCancelar').onclick = () => { const id = sesion?.id; sesion = null; id ? abrirDoc(id) : mostrar(null); };
+$('#nGuardar').onclick = async () => {
+  const titulo = $('#nTitulo').value.trim() || `${nombreCarpeta(sesion.carpeta)} ${fechaBonita($('#nFecha').value || hoyISO())}`;
+  let cita = null;
+  if (sesion.carpeta === 'Citas') {
+    if (!$('#cFecha').value) { alert('Pon el día de la cita para poder avisarte.'); $('#cFecha').focus(); return; }
+    cita = { fecha: $('#cFecha').value, hora: $('#cHora').value || '09:00', lugar: $('#cLugar').value.trim(), aviso: $('#cAviso').value };
+  }
+  cargando(true, 'Guardando cifrado…');
+  try {
+    const paginas = [], paraLeer = [];
+    for (const p of sesion.paginas) {
+      if (p.guardada) { paginas.push({ blob: p.guardada.blob, w: p.guardada.w, h: p.guardada.h }); continue; }
+      const c = aplicarFiltro(p.base);
+      paginas.push({ blob: await aBlob(c), w: c.width, h: c.height }); paraLeer.push(c);
+    }
+    const ant = sesion.datos || {}, primera = sesion.paginas[0];
+    const datos = sesion.datos ? { ...(ant.datos || {}), tipo: $('#xTipo').value.trim(), especialidad: $('#xEsp').value.trim(), medico: $('#xMedico').value.trim(), centro: $('#xCentro').value.trim(), proxima: $('#xProx').value } : null;
+    const doc = { id: sesion.id || (Date.now().toString(36) + crypto.getRandomValues(new Uint32Array(1))[0].toString(36)), creado: sesion.creado || Date.now(),
+      titulo, carpeta: sesion.carpeta, fecha: $('#nFecha').value || hoyISO(), nota: $('#nNota').value.trim(), cita, paginas, pdf: sesion.pdf || null,
+      pdfNombre: sesion.pdf?.name, miniatura: sesion.pdf ? (ant.miniatura || ICONO_PDF) : primera.base ? vistaPagina(primera) : ant.miniatura,
+      tituloAuto: !$('#nTitulo').value.trim(), texto: paraLeer.length ? '' : ant.texto || '', datos: datos || ant.datos || null, driveId: ant.driveId, subido: false };
+    await guardarDoc(doc);
+    const citaCambiada = cita && JSON.stringify(cita) !== JSON.stringify(ant.cita), leerElPdf = sesion.pdf && !ant.texto;
+    sesion = null; await recargar(); await abrirDoc(doc.id, citaCambiada);
+    if (paraLeer.length || leerElPdf) leerDocumento(doc.id, paraLeer, leerElPdf ? doc.pdf : null); else sincronizar();
+  } catch (err) { alert('No se ha podido guardar: ' + (err.message || err) + '\nPuede que el móvil esté sin espacio.'); }
+  finally { cargando(false); }
+};
+
+/* ---------- Leer el texto y sacar datos (en el móvil) ---------- */
+let leyendo = 0;
+const leidos = {}; // id -> promesa (para las pruebas)
+function leerDocumento(id, canvases, pdf) { return (leidos[id] = leerDocumento2(id, canvases, pdf)); }
+async function leerDocumento2(id, canvases, pdf) {
+  leyendo++; pintarLectura();
+  try {
+    let texto = '';
+    if (pdf) { const r = await leerPdf(pdf); texto = r.texto; canvases = r.canvases; const d = docs.find(x => x.id === id); if (r.miniatura && d) await actualizarMeta(d, { miniatura: r.miniatura }); }
+    if (texto.replace(/\s/g, '').length < 80) for (const c of canvases.slice(0, 6)) texto += '\n' + await Lector.leer(c);
+    texto = texto.replace(/[ \t]+/g, ' ').trim().slice(0, 20000);
+    const d = docs.find(x => x.id === id); if (!d) return;
+    const datos = { ...(d.datos || {}), ...extraerDatos(texto) };
+    const cambios = { texto, datos, subido: false };
+    if (d.tituloAuto && (datos.tipo || datos.especialidad)) { const t = [datos.tipo || 'documento', datos.especialidad].filter(Boolean).join(' de '); cambios.titulo = t[0].toUpperCase() + t.slice(1); cambios.tituloAuto = false; }
+    await actualizarMeta(d, cambios);
+    if (abierto && abierto.id === id && $('#pVer').classList.contains('on')) await abrirDoc(id); else pintar();
+  } catch (e) { console.warn('lectura', e); }
+  finally { leyendo--; pintarLectura(); sincronizar(); }
+}
+function pintarLectura() { $('#avisoLectura').innerHTML = leyendo ? '<div class="aviso">🔎 Leyendo el documento para sacar fechas y datos… (se hace en tu móvil)</div>' : ''; }
+async function leerPdf(file) {
+  const pdfjs = await import('./pdf/pdf.min.mjs');
+  pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdf/pdf.worker.min.mjs', location.href).href;
+  const pdf = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()), isEvalSupported: false }).promise;
+  let texto = '', miniatura = null; const canvases = [];
+  for (let i = 1; i <= Math.min(pdf.numPages, 6); i++) {
+    const pag = await pdf.getPage(i);
+    texto += (await pag.getTextContent()).items.map(it => it.str + (it.hasEOL ? '\n' : ' ')).join('') + '\n';
+    const vp = pag.getViewport({ scale: 2 }), c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
+    await pag.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise; canvases.push(c);
+    if (i === 1) { const t = document.createElement('canvas'), k = 240 / Math.max(c.width, c.height); t.width = c.width * k; t.height = c.height * k; t.getContext('2d').drawImage(c, 0, 0, t.width, t.height); miniatura = t.toDataURL('image/jpeg', 0.7); }
+  }
+  return { texto, canvases, miniatura };
+}
+
+/* ---------- Ver documento ---------- */
+async function abrirDoc(id, avisarCita) {
+  const d = docs.find(x => x.id === id); if (!d) { mostrar(null); return; }
+  cargando(true);
+  try { abierto = await descifrarDoc(d); } finally { cargando(false); }
+  const P = abierto, x = P.datos || {};
+  $('#vTitulo').textContent = P.titulo;
+  $('#vInfo').innerHTML = `<span class="tag" style="background:var(--${P.carpeta})">${esc(nombreCarpeta(P.carpeta))}</span>${fechaBonita(P.fecha)} · ${P.pdf ? 'PDF' : P.paginas.length + ' pág.'}${P.nota ? '<br>' + esc(P.nota) : ''}`;
+  const filas = [['Tipo', x.tipo], ['Especialidad', x.especialidad], ['Médico', x.medico], ['Centro', x.centro], ['Fecha que pone', fechaBonita(x.fecha)], ['Próxima revisión', x.proxima ? fechaBonita(x.proxima) : x.proximaTexto]].filter(f => f[1]);
+  $('#vDatos').innerHTML = P.datos ? `<div class="caja"><b>🔎 Datos leídos</b>${filas.length ? filas.map(([k, v]) => `<div class="cita"><span class="nota">${k}</span><span>${esc(v)}</span></div>`).join('') : '<p class="nota">No he encontrado fechas ni datos claros. Puedes ponerlos en «Editar».</p>'}
+    ${x.proxima && !P.cita ? `<div class="fila"><button class="btn" id="vIcsProx">📅 Recordarme la revisión</button></div>` : ''}<p class="nota">Si algo está mal, corrígelo en «Editar».</p></div>` : '';
+  if ($('#vIcsProx')) $('#vIcsProx').onclick = () => compartirIcs({ ...P, cita: { fecha: x.proxima, hora: '09:00', lugar: x.centro || '', aviso: 'both' }, titulo: 'Revisión ' + (x.especialidad || P.titulo) });
+  $('#vCitaCaja').innerHTML = P.cita ? `<div class="caja"><b>🩺 Cita: ${fechaBonita(P.cita.fecha)} a las ${esc(P.cita.hora)}</b>${P.cita.lugar ? '<br>' + esc(P.cita.lugar) : ''}
+    <p class="nota">${avisarCita ? '<b>Paso que falta:</b> añade el aviso a tu calendario para que el móvil te lo recuerde.' : 'Añádela al calendario para que el móvil te avise.'}</p>
+    <div class="fila"><button class="btn p" id="vIcs">📅 Calendario del iPhone</button><a class="btn" id="vGcal" target="_blank" rel="noopener noreferrer">Google Calendar</a></div></div>` : '';
+  if (P.cita) { $('#vIcs').onclick = () => compartirIcs(P); $('#vGcal').href = enlaceGoogle(P); }
+  $('#vPaginas').innerHTML = '';
+  if (P.pdf) { const u = URL.createObjectURL(P.pdf); $('#vPaginas').innerHTML = `<p><a class="btn" href="${u}" target="_blank" rel="noopener">Abrir el PDF a pantalla completa</a></p><iframe class="pdfvista" src="${u}" title="PDF"></iframe>`; }
+  P.paginas.forEach(p => { const img = new Image(); img.src = URL.createObjectURL(p.blob); $('#vPaginas').appendChild(img); });
+  $('#vTexto').innerHTML = P.texto ? `<details><summary>Ver el texto leído</summary><pre>${esc(P.texto)}</pre></details>` : '';
+  mostrar('pVer');
+}
+$('#vVolver').onclick = () => { abierto = null; $('#vPaginas').innerHTML = ''; pintar(); mostrar(null); };
+$('#vEditar').onclick = () => { nuevaSesion(abierto); mostrar('pNuevo'); pintarSesion(); };
+$('#vBorrar').onclick = async () => {
+  if (!confirm(`¿Mandar «${abierto.titulo}» a la papelera? Podrás recuperarlo durante 30 días.`)) return;
+  const d = docs.find(x => x.id === abierto.id); await actualizarMeta(d, { borrado: Date.now(), subido: false });
+  abierto = null; await recargar(); mostrar(null); sincronizar();
+};
+$('#vPdf').onclick = async () => {
+  cargando(true);
+  try {
+    const pdf = abierto.pdf || await crearPdf(abierto.paginas);
+    await compartirArchivo(new File([pdf], abierto.titulo.replace(/[\\/:*?"<>|]+/g, '-').slice(0, 80) + '.pdf', { type: 'application/pdf' }));
+  } finally { cargando(false); }
+};
+async function compartirArchivo(file) {
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: file.name }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+
+/* ---------- Ajustes: copia, clave, PIN ---------- */
+$('#ajVolver').onclick = () => mostrar(null);
+$('#bExport').onclick = async () => {
+  if (!docs.length) { alert('Aún no hay nada que copiar.'); return; }
+  cargando(true);
+  try {
+    const partes = []; for (const d of docs) partes.push(await paquete(d.id));
+    await compartirArchivo(new File(['{"app":"papeles","v":2,"cifrado":true,"docs":[' + partes.join(',') + ']}'], `papeles-copia-cifrada-${hoyISO()}.json`, { type: 'application/json' }));
+  } finally { cargando(false); }
+};
+$('#bImport').onclick = () => $('#fImport').click();
+$('#fImport').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  cargando(true);
+  try { const j = JSON.parse(await f.text()); let n = 0; for (const d of j.docs || []) { await desempaquetar(d); n++; } await recargar(); mostrar(null); alert(`Recuperados ${n} documentos.`); }
+  catch (err) { alert('No he podido abrir la copia: ' + (err.name === 'OperationError' ? 'se hizo con otra clave de recuperación.' : err.message)); }
+  finally { cargando(false); }
+};
+$('#bVerClave').onclick = async () => {
+  const pin = prompt('Escribe tu PIN para ver la clave de recuperación'); if (!pin) return;
+  try { mostrarClave(await Cifrado.verRecuperacion(pin), false); } catch (e) { alert('PIN incorrecto.'); }
+};
+$('#bCambiarPin').onclick = async () => {
+  const viejo = prompt('PIN actual'); if (!viejo) return;
+  const nuevo = prompt('PIN nuevo (mínimo 6)'); if (!nuevo) return;
+  const m = pinValido(nuevo, prompt('Repite el PIN nuevo') || ''); if (m) return alert(m);
+  try { cargando(true); await Cifrado.cambiarPin(viejo, nuevo); alert('PIN cambiado.'); } catch (e) { alert('El PIN actual no es correcto.'); } finally { cargando(false); }
+};
+
+/* ---------- Google Drive (copias cifradas) ---------- */
+let sincronizando = false, errorDrive = '';
+async function sincronizar() {
+  if (!Cifrado.clave || !Drive.configurado || !Drive.conectado || sincronizando || !Drive.tokenValido) return pintarDrive();
+  sincronizando = true; errorDrive = ''; pintarDrive();
+  try {
+    const cola = JSON.parse(localStorage.getItem('drive.borrar') || '[]');
+    while (cola.length) { try { await Drive.aPapelera(cola[0]); } catch (e) { if (e.token) throw e; } cola.shift(); localStorage.setItem('drive.borrar', JSON.stringify(cola)); }
+    for (const d of [...docs, ...papelera].filter(x => !x.subido)) { const driveId = await Drive.subir(d, await paquete(d.id)); await actualizarMeta(d, { driveId, subido: true }); }
+  } catch (e) { errorDrive = e.message; }
+  finally { sincronizando = false; pintar(); }
+}
+function pintarDrive() {
+  const caja = $('#driveCaja'), aviso = $('#avisoDrive');
+  const pendientes = docs.filter(d => !d.subido).length + JSON.parse(localStorage.getItem('drive.borrar') || '[]').length;
+  aviso.innerHTML = '';
+  if (!Drive.configurado) { caja.innerHTML = `<b>☁️ Copia en Google Drive</b><p class="nota">Aún sin activar: falta el permiso de Google.</p>`; return; }
+  if (!Drive.conectado) { caja.innerHTML = `<b>☁️ Copia en Google Drive</b><p class="nota">Guarda una copia <b>cifrada</b> de cada documento en tu Drive (carpeta «Papeles (cifrado)»). Google no puede leerla. La app solo ve lo que crea ella.</p><button class="btn p" id="dConectar">Conectar Google Drive</button>`; return; }
+  const estado = sincronizando ? 'Subiendo…' : errorDrive ? '⚠️ ' + esc(errorDrive) : pendientes ? `${pendientes} cambio(s) por subir` : 'Todo copiado ✅';
+  caja.innerHTML = `<b>☁️ Google Drive</b><p class="nota">${estado}</p><div class="fila" style="margin-bottom:0">${pendientes && !sincronizando ? '<button class="btn p" id="dSubir">Subir ahora</button>' : ''}<button class="btn" id="dTraer">Traer de Drive</button><button class="btn r" id="dQuitar">Desconectar</button></div>`;
+  if (pendientes && !Drive.tokenValido && !sincronizando) aviso.innerHTML = `<div class="aviso">☁️ Hay ${pendientes} cambio(s) sin copiar en Drive. <button class="btn" id="dSubir2">Subir ahora</button></div>`;
+}
+async function conToken(fn, primera) {
+  try { if (!Drive.tokenValido) await Drive.pedirToken(primera); await fn(); }
+  catch (e) { errorDrive = e.message; pintarDrive(); }
+}
+document.addEventListener('click', e => {
+  const id = e.target.id;
+  if (id === 'dConectar') conToken(sincronizar, true);
+  if (id === 'dSubir' || id === 'dSubir2') conToken(sincronizar);
+  if (id === 'dQuitar' && confirm('¿Desconectar Google Drive? Las copias cifradas que ya están en Drive se quedan allí.')) { Drive.desconectar(); docs.forEach(d => d.subido = false); pintar(); }
+  if (id === 'dTraer') conToken(traerDeDrive);
+});
+async function traerDeDrive() {
+  cargando(true);
+  try {
+    const tengo = new Set([...docs, ...papelera].map(d => d.id)), archivos = await Drive.listar(); let n = 0, malos = 0;
+    for (const f of archivos) { if (tengo.has(f.appProperties?.doc)) continue; try { await desempaquetar(await Drive.descargar(f.id)); n++; } catch (e) { malos++; } }
+    await recargar();
+    for (const d of docs) { const f = archivos.find(a => a.appProperties?.doc === d.id); if (f && d.driveId !== f.id) await actualizarMeta(d, { driveId: f.id, subido: true }); }
+    pintar();
+    alert((n ? `He traído ${n} documento(s) de Drive.` : 'No hay nada nuevo en Drive.') + (malos ? `\n${malos} no se han podido abrir (otra clave de recuperación).` : ''));
+  } finally { cargando(false); }
+}
+
+/* ---------- Navegación ---------- */
+function mostrar(id) { document.querySelectorAll('.pantalla').forEach(p => p.classList.toggle('on', p.id === id)); window.scrollTo(0, 0); }
+
+inicio();

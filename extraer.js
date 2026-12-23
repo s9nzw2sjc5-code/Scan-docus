@@ -35,10 +35,13 @@ function fechasEn(texto, hoy) {
   const anio = a => (+a < 100 ? 2000 + +a : +a);
   // 12/01/2027 · 12-1-27 · 12.01.2027 · 12 / 01 / 2027 · 12,01,2027
   const re1 = /(?<!\d)(\d{1,2})\s?([\/\-.,])\s?(\d{1,2})\s?\2\s?(\d{4}|\d{2})(?!\d)/g;
-  while ((m = re1.exec(t))) out.push({ iso: iso(anio(m[4]), +m[3], +m[1]), pos: m.index });
+  while ((m = re1.exec(t))) out.push({ iso: iso(anio(m[4]), +m[3], +m[1]), pos: m.index, len: m[0].length });
+  // 12 01 2027 (casillas separadas): solo si justo antes pone fecha, día o cita
+  const re3 = /(?:fecha|dia|cita)[^\n\d]{0,15}(\d{1,2}) (\d{1,2}) (20\d{2})(?!\d)/g;
+  while ((m = re3.exec(t))) { const p = m.index + m[0].search(/\d/); out.push({ iso: iso(+m[3], +m[2], +m[1]), pos: p, len: m.index + m[0].length - p }); }
   // 2027-01-12
   const re0 = /(?<!\d)(20\d{2}|19\d{2})[\/\-.](\d{1,2})[\/\-.](\d{1,2})(?!\d)/g;
-  while ((m = re0.exec(t))) out.push({ iso: iso(+m[1], +m[2], +m[3]), pos: m.index });
+  while ((m = re0.exec(t))) out.push({ iso: iso(+m[1], +m[2], +m[3]), pos: m.index, len: m[0].length });
   // 12 de enero de 2027 · 12-ENE-2027 · 12 ene. 27 · 12/ene/2027
   const re2 = new RegExp(`(?<!\\d)(\\d{1,2})\\s*(?:de\\s+|[\\/\\-.]\\s*)?(${NOMBRES_MES})\\.?\\s*(?:(?:\\s*,\\s*|\\s+de\\s+|\\s+del\\s+|\\s+)(\\d{4})|[\\/\\-.]\\s*(\\d{4}|\\d{2}))?(?![\\d])`, 'g');
   while ((m = re2.exec(t))) {
@@ -47,7 +50,7 @@ function fechasEn(texto, hoy) {
     if (!a) { // sin año: el próximo que toque (para citas) o el actual
       a = +hoy.slice(0, 4); const f = iso(a, MESES[m[2]], +m[1]); if (f && f < hoy && (hoy.slice(5, 7) >= '10' && MESES[m[2]] <= 3)) a++;
     }
-    out.push({ iso: iso(a, MESES[m[2]], +m[1]), pos: m.index });
+    out.push({ iso: iso(a, MESES[m[2]], +m[1]), pos: m.index, len: m[0].length });
   }
   // quita duplicados en la misma posición
   const vistos = new Set();
@@ -58,7 +61,7 @@ function horasEn(t) {
   while ((m = re.exec(t))) { if (m[0].includes('.') && !m[3] && !/hora|a las/.test(t.slice(Math.max(0, m.index - 20), m.index))) continue; out.push({ h: m[1].padStart(2, '0') + ':' + m[2], pos: m.index }); }
   return out;
 }
-function iso(a, m, d) { if (a < 1950 || a > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return null; return `${a}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`; }
+function iso(a, m, d) { if (a < 1950 || a > 2100 || m < 1 || m > 12 || d < 1 || d > new Date(a, m, 0).getDate()) return null; return `${a}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`; }
 
 /* Médico: primero quien firma el informe, luego el responsable, luego «Dr./Dra. …», y por último el peticionario. */
 function limpiarNombre(s, titulo) {
@@ -93,22 +96,35 @@ function medicoEn(texto) {
   }
   return n;
 }
+// «Orden de clínica» no es un centro, y el nombre acaba donde empieza otro dato de la misma línea.
+function centroEn(texto) {
+  const re = /(?<!orden\s+de\s+|orden\s+)\b(hospital|centro de salud|cl[ií]nica|policl[ií]nica|consultorio|mutua)[ \t]+([^\n,.\d:]{3,60})/gi; let m;
+  while ((m = re.exec(String(texto || '')))) {
+    const n = m[2].split(/\b(?:fecha|hora|d[ií]a|cita|paciente|servicio|consulta|planta|tel[eé]?f?|direcci[oó]n|n[ºo°]|dra?|m[eé]dico|especialidad|informe)(?![a-záéíóúñ])/i)[0].replace(/\s+/g, ' ').trim();
+    if (n.length >= 3) return m[1] + ' ' + n;
+  }
+  return '';
+}
 function extraerDatos(texto, hoyFijo) {
   const t = sinTildes(arreglarDigitos(String(texto || ''))), datos = {};
-  const hoy = hoyFijo || new Date().toISOString().slice(0, 10), fechas = fechasEn(texto, hoy);
+  const hoy = hoyFijo || new Date().toLocaleDateString('sv-SE'), fechas = fechasEn(texto, hoy);
   // Fechas que NO son la cita: emisión, impresión, nacimiento, solicitud…
-  const noCita = /(emision|emitid|impres|imprim|nacimiento|f\.?\s?nac|solicitud|solicitad|peticion|registro|expedicion|firmad|generad|fecha del informe|fecha de alta|fecha de ingreso)[^\n]{0,25}$/;
+  const noCita = /(emision|emitid|impres|imprim|nacimiento|f\.?\s?nac|solicitud|solicitad|peticion|registro|expedicion|firmad|generad|fecha del informe|fecha de alta|fecha de ingreso|caducidad|caduca|valid[ao]|validez|dispensacion|vencimiento)[^\n\d]{0,25}$/;
   const utiles = fechas.filter(f => !noCita.test(t.slice(Math.max(0, f.pos - 45), f.pos)));
   // Próxima revisión / cita: fecha cerca de esas palabras
-  const claves = /(proxima revision|proxima cita|fecha (?:de (?:la )?)?cita|fecha programada|fecha prevista|dia de (?:la )?cita|dia y hora|nueva cita|revision|control|cita|citad[oa]|acudir|presentarse|volver a consulta|seguimiento|programad[oa]|f\.\s?cita)/g; let m;
-  while ((m = claves.exec(t))) { const f = utiles.find(f => f.pos >= m.index && f.pos - m.index < 120); if (f && f.iso >= hoy) { datos.proxima = f.iso; datos._pos = f.pos; break; } }
+  const claves = /\b(proxima revision|proxima cita|fecha (?:de (?:la )?)?cita|fecha programada|fecha prevista|dia de (?:la )?cita|dia y hora|nueva cita|revision|control|cita|citad[oa]|acudir|presentarse|volver a consulta|seguimiento|programad[oa]|f\.\s?cita)/g; let m;
+  while ((m = claves.exec(t))) { const f = utiles.find(f => f.iso >= hoy && f.pos >= m.index && f.pos - m.index < 120); if (f) { datos.proxima = f.iso; datos._pos = f.pos; break; } }
   // Órdenes y citaciones sin palabra clave clara: la primera fecha futura
   if (!datos.proxima && /citacion|cita previa|orden|volante|programacion|consulta externa|ha sido citad/.test(t)) {
     const f = utiles.filter(f => f.iso > hoy).sort((a, b) => a.iso.localeCompare(b.iso))[0]; if (f) { datos.proxima = f.iso; datos._pos = f.pos; }
   }
+  // Sin ninguna palabra clave: una fecha futura con la hora justo al lado también es una cita
+  let sinFechas = t; for (const f of fechas) sinFechas = sinFechas.slice(0, f.pos) + ' '.repeat(f.len) + sinFechas.slice(f.pos + f.len); // «12.01.27» no es la 01:27
+  const horas = horasEn(sinFechas).filter(h => !/(llegada|impres|imprim|emitid|emision|registro|presentarse)[^\n]{0,25}$/.test(sinFechas.slice(Math.max(0, h.pos - 45), h.pos)));
+  if (!datos.proxima) { const f = utiles.find(f => f.iso > hoy && horas.some(h => h.pos > f.pos && h.pos - f.pos - f.len < 20)); if (f) { datos.proxima = f.iso; datos._pos = f.pos; } }
   if (datos.proxima) { // hora: la más cercana a la fecha de la cita, o la que va tras «hora»
-    const hs = horasEn(t), cerca = hs.filter(h => Math.abs(h.pos - datos._pos) < 140).sort((a, b) => Math.abs(a.pos - datos._pos) - Math.abs(b.pos - datos._pos))[0];
-    const conPalabra = /(?:hora[^0-9\n]{0,25}|a las\s*)([01]?\d|2[0-3])\s?[:.h]\s?([0-5]\d)/.exec(t);
+    const lejos = h => h.pos >= datos._pos ? h.pos - datos._pos : (datos._pos - h.pos) + 40, cerca = horas.filter(h => Math.abs(h.pos - datos._pos) < 140).sort((a, b) => lejos(a) - lejos(b))[0];
+    const conPalabra = /(?:hora[^0-9\n]{0,25}|a las\s*)([01]?\d|2[0-3])\s?[:.h]\s?([0-5]\d)/.exec(sinFechas);
     if (cerca) datos.proximaHora = cerca.h; else if (conPalabra) datos.proximaHora = conPalabra[1].padStart(2, '0') + ':' + conPalabra[2];
   }
   delete datos._pos;
@@ -118,7 +134,7 @@ function extraerDatos(texto, hoyFijo) {
   datos.especialidad = ESPECIALIDADES.find(e => t.includes(sinTildes(e))) || '';
   datos.tipo = (TIPOS.find(([, re]) => re.test(t)) || [''])[0];
   datos.medico = medicoEn(texto) || '';
-  const centro = /\b(hospital|centro de salud|cl[ií]nica|policl[ií]nica|consultorio|mutua)\s+([^\n,.\d]{3,60})/i.exec(texto); if (centro) datos.centro = (centro[1] + ' ' + centro[2]).replace(/\s+/g, ' ').trim();
+  datos.centro = centroEn(texto);
   return datos;
 }
 
@@ -131,10 +147,10 @@ function responder(pregunta, docs) {
   const pajar = d => sinTildes([d.titulo, d.nota, d.carpeta, d.datos?.especialidad, d.datos?.tipo, d.datos?.medico, d.datos?.centro, d.cita?.lugar, d.texto].join(' '));
   let cand = docs.filter(d => !terminos.length || terminos.some(w => pajar(d).includes(w)));
   if (!cand.length) return { texto: 'No encuentro ningún documento que hable de eso.', docs: [] };
-  const hoy = new Date().toISOString().slice(0, 10);
+  const hoy = new Date().toLocaleDateString('sv-SE');
   if (futuro) {
-    const prox = cand.map(d => ({ d, f: d.cita?.fecha || d.datos?.proxima })).filter(x => x.f && x.f >= hoy).sort((a, b) => a.f.localeCompare(b.f));
-    if (prox.length) return { texto: `Lo próximo es el ${fechaBonita(prox[0].f)}${prox[0].d.cita?.hora ? ' a las ' + prox[0].d.cita.hora : ''}: «${prox[0].d.titulo}».`, docs: prox.map(x => x.d) };
+    const prox = cand.map(d => ({ d, f: d.cita?.fecha || d.datos?.proxima, h: d.cita ? d.cita.hora : d.datos?.proximaHora })).filter(x => x.f && x.f >= hoy).sort((a, b) => a.f.localeCompare(b.f));
+    if (prox.length) return { texto: `Lo próximo es el ${fechaBonita(prox[0].f)}${prox[0].h ? ' a las ' + prox[0].h : ''}: «${prox[0].d.titulo}».`, docs: prox.map(x => x.d) };
     return { texto: 'No veo ninguna fecha futura en esos documentos.', docs: cand };
   }
   const fecha = d => d.datos?.fecha || d.fecha || '';

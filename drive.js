@@ -4,29 +4,33 @@
 const GOOGLE_CLIENT_ID = ''; // se rellena al crear el permiso en Google Cloud
 const Drive = {
   scope: 'https://www.googleapis.com/auth/drive.file',
-  token: null, caduca: 0, cliente: null,
+  token: null, caduca: 0,
   get configurado() { return !!GOOGLE_CLIENT_ID; },
   get conectado() { return localStorage.getItem('drive.on') === '1'; },
   get tokenValido() { return this.token && Date.now() < this.caduca - 60000; },
-  cargarGis() {
-    if (window.google?.accounts?.oauth2) return Promise.resolve();
-    return new Promise((ok, mal) => { const s = document.createElement('script'); s.src = 'https://accounts.google.com/gsi/client'; s.onload = ok; s.onerror = () => mal(new Error('Sin conexión con Google')); document.head.appendChild(s); });
+  // Entra en Google saliendo de la página y volviendo: las ventanas emergentes fallan en la app instalada del iPhone,
+  // y así no hace falta cargar ningún script de Google. «accion» es lo que se hará al volver.
+  get vuelta() { return location.origin + location.pathname.replace(/index\.html$/, ''); },
+  pedirToken(primeraVez, accion) {
+    const estado = Cifrado.b64(crypto.getRandomValues(new Uint8Array(18))).replace(/[+/=]/g, 'x');
+    localStorage.setItem('drive.vuelta', JSON.stringify({ estado, accion: accion || 'subir', hora: Date.now() }));
+    const p = { client_id: GOOGLE_CLIENT_ID, redirect_uri: this.vuelta, response_type: 'token', scope: this.scope, state: estado };
+    if (primeraVez) p.prompt = 'consent';
+    location.assign('https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams(p));
+    return new Promise(() => {}); // la página se va a Google
   },
-  // Debe llamarse desde un toque de la usuaria (abre la ventana de Google si hace falta).
-  async pedirToken(primeraVez) {
-    await this.cargarGis();
-    return new Promise((ok, mal) => {
-      this.cliente = google.accounts.oauth2.initTokenClient({ client_id: GOOGLE_CLIENT_ID, scope: this.scope,
-        callback: r => { if (r.error) return mal(new Error(r.error)); this.token = r.access_token; this.caduca = Date.now() + r.expires_in * 1000;
-          localStorage.setItem('drive.on', '1'); ok(); },
-        error_callback: e => mal(new Error(e.type === 'popup_closed' ? 'Ventana de Google cerrada' : e.type || 'error')) });
-      this.cliente.requestAccessToken({ prompt: primeraVez ? 'consent' : '' });
-    });
+  // Al arrancar: si venimos de Google, recoge el permiso y lo borra de la dirección. Devuelve { accion, error } o null.
+  recoger() {
+    const h = new URLSearchParams(location.hash.slice(1)); if (!h.has('state')) return null;
+    history.replaceState(null, '', location.pathname);
+    let g = null; try { g = JSON.parse(localStorage.getItem('drive.vuelta')); } catch (e) {} localStorage.removeItem('drive.vuelta');
+    if (!g || g.estado !== h.get('state') || Date.now() - g.hora > 15 * 60000) return { error: 'La entrada en Google ha caducado. Prueba otra vez.' };
+    if (!h.get('access_token')) return { error: h.get('error') === 'access_denied' ? 'No has dado el permiso en Google' : 'Google respondió: ' + (h.get('error') || 'error') };
+    if (h.has('scope') && !h.get('scope').split(' ').includes(this.scope)) return { error: 'Falta marcar el permiso de Drive en la pantalla de Google' };
+    this.token = h.get('access_token'); this.caduca = Date.now() + (+h.get('expires_in') || 3600) * 1000;
+    localStorage.setItem('drive.on', '1'); return { accion: g.accion };
   },
-  desconectar() {
-    if (this.token && window.google?.accounts?.oauth2) google.accounts.oauth2.revoke(this.token, () => {});
-    this.token = null; localStorage.removeItem('drive.on'); localStorage.removeItem('drive.carpetas');
-  },
+  desconectar() { this.token = null; localStorage.removeItem('drive.on'); localStorage.removeItem('drive.carpetas'); },
   async api(url, opt = {}) {
     if (!this.tokenValido) throw Object.assign(new Error('Hace falta volver a entrar en Google'), { token: true });
     const r = await fetch(url, { ...opt, headers: { Authorization: 'Bearer ' + this.token, ...(opt.headers || {}) } });
@@ -44,7 +48,7 @@ const Drive = {
     cache[clave] = id; localStorage.setItem('drive.carpetas', JSON.stringify(cache)); return id;
   },
   // Sube o actualiza la copia CIFRADA de un documento. Nombre neutro: no revela de qué trata.
-  async subir(doc, paqueteJSON) {
+  async subir(doc, paqueteJSON, otraVez) {
     const carpeta = await this.carpeta('Papeles (cifrado)');
     const meta = { name: `papeles-${doc.id}.cifrado`, mimeType: 'application/octet-stream', appProperties: { papeles: '1', doc: doc.id } };
     let url = 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id', metodo = 'POST';
@@ -54,7 +58,9 @@ const Drive = {
     fd.append('metadata', new Blob([JSON.stringify(meta)], { type: 'application/json' }));
     fd.append('file', new Blob([paqueteJSON], { type: 'application/octet-stream' }));
     try { return (await this.api(url, { method: metodo, body: fd })).id; }
-    catch (e) { if (doc.driveId && /404/.test(e.message)) return this.subir({ ...doc, driveId: null }, paqueteJSON); throw e; }
+    catch (e) { if (doc.driveId && /404/.test(e.message)) return this.subir({ ...doc, driveId: null }, paqueteJSON);
+      if (!doc.driveId && /404/.test(e.message) && !otraVez) { localStorage.removeItem('drive.carpetas'); return this.subir(doc, paqueteJSON, true); } // la carpeta ya no existe
+      throw e; }
   },
   async aPapelera(driveId) { await this.api(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveId)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: true }) }); },
   async listar() {

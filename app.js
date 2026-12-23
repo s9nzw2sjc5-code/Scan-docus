@@ -20,7 +20,7 @@ const carpetaSegura = c => CARPETAS.some(x => x.id === c) ? c : 'Casa';
 
 /* ---------- Almacén cifrado ---------- */
 // Registro en IndexedDB: { id, meta: cifrado(JSON), paginas: [{w,h,ct}], pdf: ct|null }
-const CAMPOS_META = ['id', 'creado', 'titulo', 'carpeta', 'fecha', 'nota', 'cita', 'miniatura', 'texto', 'datos', 'pdfNombre', 'driveId', 'subido', 'borrado', 'tituloAuto'];
+const CAMPOS_META = ['id', 'creado', 'titulo', 'carpeta', 'fecha', 'nota', 'cita', 'miniatura', 'texto', 'datos', 'pdfNombre', 'driveId', 'subido', 'borrado', 'tituloAuto', 'modificado', 'citaPendiente'];
 async function guardarDoc(plano) {
   const meta = {}; CAMPOS_META.forEach(k => meta[k] = plano[k]);
   const rec = { id: plano.id, meta: await Cifrado.cifrarJSON(meta), pdf: null, paginas: [] };
@@ -56,6 +56,9 @@ async function desempaquetar(json) {
   const u = Cifrado.deB64, rec = { id: String(j.id), meta: u(j.meta), pdf: j.pdf ? u(j.pdf) : null, paginas: (j.paginas || []).map(p => ({ w: +p.w, h: +p.h, ct: u(p.ct) })) };
   const meta = await Cifrado.descifrarJSON(rec.meta); // si la clave no es la buena, falla aquí
   if (meta.id !== rec.id) throw new Error('Documento alterado');
+  // No pises con una copia vieja algo que has cambiado después en este móvil
+  const aqui = await Ajustes.op('docs', 'readonly', s => s.get(rec.id));
+  if (aqui) { try { const m = await Cifrado.descifrarJSON(aqui.meta); if (!m.borrado && (m.modificado || 0) > (meta.modificado || 0)) return meta; } catch (e) {} }
   await Ajustes.op('docs', 'readwrite', s => s.put(rec)); return meta;
 }
 
@@ -102,12 +105,13 @@ async function recordarSesion() {
   } catch (e) { return false; }
 }
 const olvidarSesion = () => Ajustes.poner('sesion', null).catch(() => {});
+let vuelveDeGoogle = null;
 async function inicio() {
+  vuelveDeGoogle = Drive.recoger();
   await Ajustes.abrir();
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
   if (await recordarSesion()) return;
   pantallaPin((await Ajustes.leer('llave')) ? 'abrir' : 'crear');
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 function avisoInstalar() {
   const ios = /iPhone|iPad/.test(navigator.userAgent), instalada = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone;
@@ -184,8 +188,11 @@ async function desbloqueada() {
   const instalada = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone;
   try { if (navigator.storage?.persist) await navigator.storage.persist(); } catch (e) {}
   $('#avisoGuardar').innerHTML = !instalada && /iPhone|iPad/.test(navigator.userAgent) ? `<div class="aviso"><b>Instálala antes de guardar nada:</b> Compartir ⬆️ → «Añadir a pantalla de inicio». Si la usas solo desde Safari, el iPhone puede borrar los documentos tras unas semanas sin abrirla.</div>` : '';
-  sincronizar(); window.addEventListener('online', sincronizar);
-  releerViejos().catch(e => console.warn('releer', e));
+  window.addEventListener('online', sincronizar);
+  await releerViejos().catch(e => console.warn('releer', e));
+  const g = vuelveDeGoogle; vuelveDeGoogle = null;
+  if (g) { mostrar('pAjustes'); $('#selMantener').value = String(await diasMantener()); if (g.error) { errorDrive = g.error; pintarDrive(); return; } if (g.accion === 'traer') return traerDeDrive(); }
+  sincronizar();
 }
 // Bloqueo automático: al volver tras 2 minutos fuera, pide el PIN otra vez.
 let salida = 0;
@@ -451,7 +458,7 @@ function nuevaSesion(plano) {
   const d = sesion.datos || {};
   $('#nTitulo').value = d.titulo || ''; $('#nFecha').value = d.fecha || hoyISO(); $('#nNota').value = d.nota || '';
   sesion.carpeta = d.carpeta || (filtro !== 'todo' ? filtro : 'Salud');
-  $('#cFecha').value = d.cita?.fecha || ''; $('#cHora').value = d.cita?.hora || '09:00'; $('#cLugar').value = d.cita?.lugar || ''; $('#cAviso').value = d.cita?.aviso || 'both';
+  $('#cFecha').value = d.cita?.fecha || ''; $('#cHora').value = d.cita?.hora || ''; $('#cLugar').value = d.cita?.lugar || ''; $('#cAviso').value = d.cita?.aviso || 'both';
   const x = d.datos || {}; $('#xTipo').value = x.tipo || ''; $('#xEsp').value = x.especialidad || ''; $('#xMedico').value = x.medico || ''; $('#xCentro').value = x.centro || ''; $('#xProx').value = x.proxima || '';
   $('#nDatos').hidden = !plano;
   $('#pNuevo .barra b').textContent = plano ? 'Editar documento' : 'Nuevo documento';
@@ -545,8 +552,9 @@ $('#nGuardar').onclick = async () => {
   const titulo = $('#nTitulo').value.trim() || `${nombreCarpeta(sesion.carpeta)} ${fechaBonita($('#nFecha').value || hoyISO())}`;
   let cita = null;
   if (sesion.carpeta === 'Citas') {
-    if (!$('#cFecha').value) { alert('Pon el día de la cita para poder avisarte.'); $('#cFecha').focus(); return; }
-    cita = { fecha: $('#cFecha').value, hora: $('#cHora').value || '09:00', lugar: $('#cLugar').value.trim(), aviso: $('#cAviso').value };
+    const seLeera = sesion.paginas.some(p => p.base) || (sesion.pdf && !sesion.datos?.texto);
+    if (!$('#cFecha').value && !seLeera) { alert('Pon el día de la cita para poder avisarte.'); $('#cFecha').focus(); return; }
+    if ($('#cFecha').value) cita = { fecha: $('#cFecha').value, hora: $('#cHora').value || '09:00', sinHora: !$('#cHora').value, lugar: $('#cLugar').value.trim(), aviso: $('#cAviso').value };
   }
   cargando(true, 'Guardando cifrado…');
   try {
@@ -559,10 +567,12 @@ $('#nGuardar').onclick = async () => {
     }
     const ant = sesion.datos || {}, primera = sesion.paginas[0];
     const datos = sesion.datos ? { ...(ant.datos || {}), tipo: $('#xTipo').value.trim(), especialidad: $('#xEsp').value.trim(), medico: $('#xMedico').value.trim(), centro: $('#xCentro').value.trim(), proxima: $('#xProx').value } : null;
+    if (datos && datos.proxima !== (ant.datos?.proxima || '')) datos.proximaHora = ''; // la hora era de la otra fecha
     const doc = { id: sesion.id || (Date.now().toString(36) + crypto.getRandomValues(new Uint32Array(1))[0].toString(36)), creado: sesion.creado || Date.now(),
       titulo, carpeta: sesion.carpeta, fecha: $('#nFecha').value || hoyISO(), nota: $('#nNota').value.trim(), cita, paginas, pdf: sesion.pdf || null,
       pdfNombre: sesion.pdf?.name, miniatura: sesion.pdf ? (ant.miniatura || ICONO_PDF) : primera.guardada ? (primera.guardada === ant.paginas?.[0] ? ant.miniatura : await miniDeBlob(primera.guardada.blob)) : vistaPagina(primera),
-      tituloAuto: !$('#nTitulo').value.trim(), texto: paraLeer.length ? '' : ant.texto || '', datos: datos || ant.datos || null, driveId: ant.driveId, subido: false };
+      tituloAuto: !$('#nTitulo').value.trim(), texto: ant.texto || '', datos: datos || ant.datos || null, driveId: ant.driveId, subido: false, modificado: Date.now(),
+      citaPendiente: sesion.carpeta === 'Citas' && !cita };
     await guardarDoc(doc);
     const citaCambiada = cita && JSON.stringify(cita) !== JSON.stringify(ant.cita), leerElPdf = sesion.pdf && !ant.texto;
     sesion = null; await recargar(); await abrirDoc(doc.id, citaCambiada);
@@ -574,35 +584,45 @@ $('#nGuardar').onclick = async () => {
 /* ---------- Leer el texto y sacar datos (en el móvil) ---------- */
 let leyendo = 0;
 const leidos = {}; // id -> promesa (para las pruebas)
-function leerDocumento(id, canvases, pdf) { return (leidos[id] = leerDocumento2(id, canvases, pdf)); }
-async function leerDocumento2(id, canvases, pdf) {
+function leerDocumento(id, canvases, pdf, deNuevo) { return (leidos[id] = leerDocumento2(id, canvases, pdf, deNuevo)); }
+async function leerDocumento2(id, canvases, pdf, deNuevo) {
   leyendo++; pintarLectura();
   try {
     let texto = '';
     if (pdf) { const r = await leerPdf(pdf); texto = r.texto; canvases = r.canvases; const d = docs.find(x => x.id === id); if (r.miniatura && d) await actualizarMeta(d, { miniatura: r.miniatura }); }
     if (texto.replace(/\s/g, '').length < 80) for (const c of canvases.slice(0, 6)) texto += '\n' + await Lector.leer(c);
-    texto = texto.replace(/[ \t]+/g, ' ').trim().slice(0, 20000);
     const d = docs.find(x => x.id === id); if (!d) return;
-    const datos = { ...(d.datos || {}), ...extraerDatos(texto), leidoV: LECTOR_V };
+    // Si añades páginas a un documento, su texto se suma al que ya tenía y no se pisa lo que ya estaba puesto.
+    if (!deNuevo && d.texto) texto = d.texto + '\n' + texto;
+    texto = texto.replace(/[ \t]+/g, ' ').trim().slice(0, 40000);
+    if (deNuevo && !texto) return alert('No consigo leer nada en este documento. Prueba a repetir la foto con más luz.');
+    const datos = juntarDatos(d.datos, extraerDatos(texto), deNuevo);
     const cambios = { texto, datos, subido: false };
+    if (d.citaPendiente && datos.proxima) { cambios.cita = { fecha: datos.proxima, hora: datos.proximaHora || '09:00', sinHora: !datos.proximaHora, lugar: datos.centro || '', aviso: 'both' }; cambios.citaPendiente = false; }
     if (d.tituloAuto && (datos.tipo || datos.especialidad)) { const t = [datos.tipo || 'documento', datos.especialidad].filter(Boolean).join(' de '); cambios.titulo = t[0].toUpperCase() + t.slice(1); cambios.tituloAuto = false; }
     await actualizarMeta(d, cambios);
-    if (abierto && abierto.id === id && $('#pVer').classList.contains('on')) await abrirDoc(id); else pintar();
+    if (abierto && abierto.id === id && $('#pVer').classList.contains('on')) await abrirDoc(id, !!cambios.cita); else pintar();
   } catch (e) { console.warn('lectura', e); }
   finally { leyendo--; pintarLectura(); sincronizar(); }
 }
 // Cuando mejora la lectura de fechas, repasa los documentos ya leídos (solo con su texto, sin volver a escanear).
-const LECTOR_V = 3;
+const LECTOR_V = 4;
+// Une lo que ya había con lo recién leído. Lo que ya estaba (quizá corregido a mano) manda, salvo que se pida leer de nuevo.
+function juntarDatos(antes, nuevos, mandaLoNuevo) {
+  const a = antes || {}, d = { ...a, leidoV: LECTOR_V };
+  if (/^cl[ií]nica (fecha|hora|d[ií]a|cita|paciente|n[ºo°])/i.test(d.centro || '')) d.centro = ''; // lo leía mal en «Orden de clínica»
+  for (const k of ['tipo', 'especialidad', 'medico', 'centro', 'proxima', 'proximaTexto']) if (nuevos[k] && (mandaLoNuevo || !d[k])) d[k] = nuevos[k];
+  if (nuevos.fecha) d.fecha = nuevos.fecha;
+  if (nuevos.proxima && d.proxima === nuevos.proxima) d.proximaHora = nuevos.proximaHora || '';
+  return d;
+}
 async function releerViejos() {
   let n = 0;
   for (const d of docs) {
     if (!d.texto || d.datos?.leidoV >= LECTOR_V) continue;
-    const nuevos = extraerDatos(d.texto), datos = { ...(d.datos || {}), leidoV: LECTOR_V };
-    for (const k of ['proxima', 'proximaHora', 'fecha', 'tipo']) if (nuevos[k]) datos[k] = nuevos[k];
-    for (const k of ['medico', 'especialidad', 'centro']) if (nuevos[k] && !datos[k]) datos[k] = nuevos[k];
-    await actualizarMeta(d, { datos, subido: false }); n++;
+    await actualizarMeta(d, { datos: juntarDatos(d.datos, extraerDatos(d.texto)), subido: false }); n++;
   }
-  if (n) { pintar(); sincronizar(); }
+  if (n) pintar();
 }
 function pintarLectura() { $('#avisoLectura').innerHTML = leyendo ? '<div class="aviso">🔎 Leyendo el documento para sacar fechas y datos… (se hace en tu móvil)</div>' : ''; }
 async function leerPdf(file) {
@@ -630,11 +650,14 @@ async function abrirDoc(id, avisarCita) {
   $('#vInfo').innerHTML = `<span class="tag tag${P.carpeta}">${esc(nombreCarpeta(P.carpeta))}</span>${fechaBonita(P.fecha)} · ${P.pdf ? 'PDF' : P.paginas.length + ' pág.'}${P.nota ? '<br>' + esc(P.nota) : ''}`;
   const filas = [['Tipo', x.tipo], ['Especialidad', x.especialidad], ['Médico', x.medico], ['Centro', x.centro], ['Fecha que pone', fechaBonita(x.fecha)], ['Próxima cita o revisión', x.proxima ? fechaBonita(x.proxima) + (x.proximaHora ? ' · ' + x.proximaHora : '') : x.proximaTexto]].filter(f => f[1]);
   $('#vDatos').innerHTML = P.datos ? `<div class="caja"><b>🔎 Datos leídos</b>${filas.length ? filas.map(([k, v]) => `<div class="cita"><span class="nota">${k}</span><span>${esc(v)}</span></div>`).join('') : '<p class="nota">No he encontrado fechas ni datos claros. Puedes ponerlos en «Editar».</p>'}
-    ${x.proxima && !P.cita ? `<div class="fila"><button class="btn" id="vIcsProx">📅 Recordarme la revisión</button></div>` : ''}<p class="nota">Si algo está mal, corrígelo en «Editar».</p></div>` : '';
+    ${x.proxima && !P.cita ? `<div class="fila"><button class="btn" id="vIcsProx">📅 Recordarme la revisión</button></div>` : ''}<p class="nota">Si algo está mal, corrígelo en «Editar» o <button class="enlace" id="vReleer">vuelve a leerlo</button>.</p></div>`
+    : leyendo ? '' : `<div class="caja"><b>🔎 Sin leer</b><p class="nota">No llegué a leer este documento (se cerró la app o no había conexión la primera vez).</p><button class="btn" id="vReleer">Leerlo ahora</button></div>`;
+  if ($('#vReleer')) $('#vReleer').onclick = async () => { if (leyendo) return; const canvases = []; for (const p of P.paginas.slice(0, 6)) canvases.push(await aCanvas(p.blob)); window.scrollTo(0, 0); $('#vDatos').innerHTML = '<div class="aviso">🔎 Leyendo… puede tardar un poco.</div>'; await leerDocumento(id, canvases, P.pdf, true); if (abierto?.id === id && $('#pVer').classList.contains('on')) abrirDoc(id); };
   if ($('#vIcsProx')) $('#vIcsProx').onclick = () => compartirIcs({ ...P, cita: { fecha: x.proxima, hora: x.proximaHora || '09:00', lugar: x.centro || '', aviso: 'both' }, titulo: 'Revisión ' + (x.especialidad || P.titulo) });
-  $('#vCitaCaja').innerHTML = P.cita ? `<div class="caja"><b>🩺 Cita: ${fechaBonita(P.cita.fecha)} a las ${esc(P.cita.hora)}</b>${P.cita.lugar ? '<br>' + esc(P.cita.lugar) : ''}
+  $('#vCitaCaja').innerHTML = P.cita ? `<div class="caja"><b>🩺 Cita: ${fechaBonita(P.cita.fecha)} ${P.cita.sinHora ? '' : 'a las ' + esc(P.cita.hora)}</b>${P.cita.lugar ? '<br>' + esc(P.cita.lugar) : ''}${P.cita.sinHora ? '<p class="nota">⚠️ No sé la hora: ponla en «Editar» antes de añadirla al calendario (si no, irá a las 09:00).</p>' : ''}
     <p class="nota">${avisarCita ? '<b>Paso que falta:</b> añade el aviso a tu calendario para que el móvil te lo recuerde.' : 'Añádela al calendario para que el móvil te avise.'}</p>
-    <div class="fila"><button class="btn p" id="vIcs">📅 Calendario del iPhone</button><a class="btn" id="vGcal" target="_blank" rel="noopener noreferrer">Google Calendar</a></div></div>` : '';
+    <div class="fila"><button class="btn p" id="vIcs">📅 Calendario del iPhone</button><a class="btn" id="vGcal" target="_blank" rel="noopener noreferrer">Google Calendar</a></div></div>`
+    : P.citaPendiente && P.datos ? '<div class="aviso">🩺 No he encontrado el día de la cita en el papel. Ponlo en «Editar» para que pueda avisarte.</div>' : '';
   if (P.cita) { $('#vIcs').onclick = () => compartirIcs(P); $('#vGcal').href = enlaceGoogle(P); }
   $('#vPaginas').innerHTML = '';
   if (P.pdf) { const u = URL.createObjectURL(P.pdf); $('#vPaginas').innerHTML = `<p><a class="btn" href="${u}" target="_blank" rel="noopener">Abrir el PDF a pantalla completa</a></p><iframe class="pdfvista" src="${u}" title="PDF"></iframe>`; }
@@ -661,30 +684,44 @@ $('#vPdf').onclick = async () => {
 // primero se prepara y luego se pide un segundo toque en «Guardar o compartir».
 function compartirArchivo(file) {
   cargando(false);
-  return new Promise(ok => {
+  return new Promise(ok => { // true si se ha guardado o compartido
+    let hecho = true;
     $('#listoNombre').textContent = file.name + ' · ' + (file.size / 1048576).toFixed(1) + ' MB';
     $('#pListo').hidden = false;
     $('#listoSi').onclick = async () => {
       try {
         if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: file.name }); }
         else { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); }
-      } catch (e) { if (e.name !== 'AbortError') alert('No se ha podido compartir: ' + e.message); }
-      $('#pListo').hidden = true; ok();
+      } catch (e) { hecho = false; if (e.name !== 'AbortError') alert('No se ha podido compartir: ' + e.message); }
+      $('#pListo').hidden = true; ok(hecho);
     };
-    $('#listoNo').onclick = () => { $('#pListo').hidden = true; ok(); };
+    $('#listoNo').onclick = () => { $('#pListo').hidden = true; ok(false); };
   });
 }
 
 /* ---------- Ajustes: copia, clave, PIN ---------- */
 $('#ajVolver').onclick = () => mostrar(null);
-$('#bExport').onclick = async () => {
+$('#bExport').onclick = () => hacerCopia();
+async function hacerCopia() {
   if (!docs.length) { alert('Aún no hay nada que copiar.'); return; }
   cargando(true);
   try {
-    const partes = []; for (const d of docs) partes.push(await paquete(d.id));
-    await compartirArchivo(new File(['{"app":"papeles","v":2,"cifrado":true,"docs":[' + partes.join(',') + ']}'], `papeles-copia-cifrada-${hoyISO()}.json`, { type: 'application/json' }));
-  } finally { cargando(false); }
-};
+    const partes = []; for (const d of docs) partes.push(partes.length ? ',' : '', await paquete(d.id));
+    const antes = Date.now();
+    const hecho = await compartirArchivo(new File(['{"app":"papeles","v":2,"cifrado":true,"docs":[', ...partes, ']}'], `papeles-copia-cifrada-${hoyISO()}.json`, { type: 'application/json' }));
+    if (hecho) { localStorage.setItem('copia.ultima', antes); pintar(); }
+  } catch (e) { alert('No he podido hacer la copia: ' + e.message); }
+  finally { cargando(false); }
+}
+// Sin Drive conectado, recuerda hacer la copia si hay papeles nuevos y han pasado dos semanas (o tres días si nunca se ha hecho).
+function avisoCopia() {
+  const ult = +localStorage.getItem('copia.ultima') || 0, luego = +localStorage.getItem('copia.luego') || 0, cambio = d => d.modificado || d.creado || 0;
+  $('#copiaUltima').textContent = ult ? 'Última copia: ' + fechaBonita(new Date(ult).toLocaleDateString('sv-SE')) : 'Todavía no has hecho ninguna.';
+  if (Drive.conectado || !docs.length || Date.now() < luego) return '';
+  const sinCopia = docs.filter(d => cambio(d) > ult); if (!sinCopia.length) return '';
+  if (Date.now() - (ult || Math.min(...sinCopia.map(cambio))) < (ult ? 14 : 3) * 864e5) return '';
+  return `<div class="aviso">💾 <b>${sinCopia.length === 1 ? 'Hay 1 papel' : `Hay ${sinCopia.length} papeles`} sin copia.</b> Si pierdes el móvil, se pierden. La copia va cifrada.<div class="fila" style="margin-bottom:0"><button class="btn p" id="copiaYa">Hacer copia</button><button class="btn" id="copiaLuego">En una semana</button></div></div>`;
+}
 $('#bImport').onclick = () => $('#fImport').click();
 $('#fImport').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
@@ -724,22 +761,24 @@ async function sincronizar() {
 function pintarDrive() {
   const caja = $('#driveCaja'), aviso = $('#avisoDrive');
   const pendientes = docs.filter(d => !d.subido).length + JSON.parse(localStorage.getItem('drive.borrar') || '[]').length;
-  aviso.innerHTML = '';
-  if (!Drive.configurado) { caja.innerHTML = `<b>☁️ Copia en Google Drive</b><p class="nota">Aún sin activar: falta el permiso de Google.</p>`; return; }
-  if (!Drive.conectado) { caja.innerHTML = `<b>☁️ Copia en Google Drive</b><p class="nota">Guarda una copia <b>cifrada</b> de cada documento en tu Drive (carpeta «Papeles (cifrado)»). Google no puede leerla. La app solo ve lo que crea ella.</p><button class="btn p" id="dConectar">Conectar Google Drive</button>`; return; }
+  aviso.innerHTML = avisoCopia();
+  if (!Drive.configurado) { caja.innerHTML = `<b>☁️ Copia en Google Drive</b><p class="nota">Aún sin activar. Mientras tanto, usa la copia en un archivo de más abajo.</p>`; return; }
+  if (!Drive.conectado) { caja.innerHTML = `<b>☁️ Copia en Google Drive</b><p class="nota">Guarda una copia <b>cifrada</b> de cada documento en tu Drive (carpeta «Papeles (cifrado)»). Google no puede leerla. La app solo ve lo que crea ella.</p>${errorDrive ? `<p class="nota">⚠️ ${esc(errorDrive)}</p>` : ''}<button class="btn p" id="dConectar">Conectar Google Drive</button>`; return; }
   const estado = sincronizando ? 'Subiendo…' : errorDrive ? '⚠️ ' + esc(errorDrive) : pendientes ? `${pendientes} cambio(s) por subir` : 'Todo copiado ✅';
   caja.innerHTML = `<b>☁️ Google Drive</b><p class="nota">${estado}</p><div class="fila" style="margin-bottom:0">${pendientes && !sincronizando ? '<button class="btn p" id="dSubir">Subir ahora</button>' : ''}<button class="btn" id="dTraer">Traer de Drive</button><button class="btn r" id="dQuitar">Desconectar</button></div>`;
   if (pendientes && !Drive.tokenValido && !sincronizando) aviso.innerHTML = `<div class="aviso">☁️ Hay ${pendientes} cambio(s) sin copiar en Drive. <button class="btn" id="dSubir2">Subir ahora</button></div>`;
 }
 async function conToken(fn, primera) {
-  try { if (!Drive.tokenValido) await Drive.pedirToken(primera); await fn(); }
+  try { if (!Drive.tokenValido) { cargando(true, 'Abriendo Google…'); setTimeout(() => cargando(false), 8000); await Drive.pedirToken(primera, fn === traerDeDrive ? 'traer' : 'subir'); } await fn(); }
   catch (e) { errorDrive = e.message; pintarDrive(); }
 }
 document.addEventListener('click', e => {
   const id = e.target.id;
   if (id === 'dConectar') conToken(sincronizar, true);
   if (id === 'dSubir' || id === 'dSubir2') conToken(sincronizar);
-  if (id === 'dQuitar' && confirm('¿Desconectar Google Drive? Las copias cifradas que ya están en Drive se quedan allí.')) { Drive.desconectar(); docs.forEach(d => d.subido = false); pintar(); }
+  if (id === 'dQuitar' && confirm('¿Desconectar Google Drive? Las copias cifradas que ya están en Drive se quedan allí.')) { Drive.desconectar(); (async () => { for (const d of [...docs, ...papelera]) await actualizarMeta(d, { subido: false }); pintar(); })(); }
+  if (id === 'copiaYa') hacerCopia();
+  if (id === 'copiaLuego') { localStorage.setItem('copia.luego', Date.now() + 7 * 864e5); pintar(); }
   if (id === 'dTraer') conToken(traerDeDrive);
 });
 async function traerDeDrive() {
@@ -750,7 +789,7 @@ async function traerDeDrive() {
     await recargar();
     for (const d of docs) { const f = archivos.find(a => a.appProperties?.doc === d.id); if (f && d.driveId !== f.id) await actualizarMeta(d, { driveId: f.id, subido: true }); }
     pintar();
-    alert((n ? `He traído ${n} documento(s) de Drive.` : 'No hay nada nuevo en Drive.') + (malos ? `\n${malos} no se han podido abrir (otra clave de recuperación).` : ''));
+    cargando(false); alert((n ? `He traído ${n} documento(s) de Drive.` : 'No hay nada nuevo en Drive.') + (malos ? `\n${malos} no se han podido abrir (otra clave de recuperación).` : ''));
   } finally { cargando(false); }
 }
 

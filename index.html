@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Papeles">
 <meta name="robots" content="noindex, nofollow">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://accounts.google.com/gsi/client; worker-src 'self' blob:; connect-src 'self' blob: data: https://www.googleapis.com https://accounts.google.com; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; frame-src 'self' blob: https://accounts.google.com; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' blob: data: https://www.googleapis.com; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
@@ -196,6 +196,8 @@ main{padding:4px 16px 130px}
 .filtros .agrupar{display:flex;align-items:center;gap:6px;margin:0;font-size:14px;flex:1 1 100%}
 .filtros .agrupar select{flex:0 1 auto}
 .seccion .cuenta{font-weight:400;opacity:.6}
+.barra .btn{white-space:nowrap;flex:none}
+.barra b{flex:1;text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 </style>
 </head>
 <body>
@@ -234,13 +236,13 @@ main{padding:4px 16px 130px}
   <div class="barra"><button class="btn" id="ajVolver">‹ Volver</button><b>Seguridad y copias</b><span style="width:70px"></span></div>
   <div class="cuerpo">
     <div class="caja"><b>🔒 Cómo se protegen tus papeles</b>
-      <p class="nota">Todo va cifrado (AES-256) con una clave que solo se abre con tu PIN. La app se bloquea sola si la dejas 2 minutos. El texto se lee dentro del móvil: no se envía a ningún sitio.</p>
+      <p class="nota">Todo va cifrado (AES-256) con una clave que solo se abre con tu PIN. El texto se lee dentro del móvil: no se envía a ningún sitio.</p>
       <label for="selMantener">Pedir el PIN</label><select id="selMantener"><option value="0">Cada vez que abro la app</option><option value="1">Si llevo 1 día sin usarla</option><option value="7">Si llevo 7 días sin usarla</option><option value="30">Si llevo 30 días sin usarla</option></select>
-      <p class="nota" style="margin:6px 0 12px">Mientras no pase ese tiempo, entras directa. El botón 🔒 cierra la sesión al momento.</p>
+      <p class="nota" style="margin:6px 0 12px">Mientras no pase ese tiempo, entras directa. Si eliges «cada vez», también se bloquea al dejarla 2 minutos. El botón 🔒 cierra la sesión al momento.</p>
       <div class="fila" style="margin-bottom:0"><button class="btn" id="bCambiarPin">Cambiar PIN</button><button class="btn" id="bVerClave">Ver clave de recuperación</button></div></div>
     <div class="caja" id="driveCaja"></div>
     <div class="caja" id="papeleraCaja"></div>
-    <div class="caja"><b>💾 Copia en un archivo</b><p class="nota">Archivo cifrado con todo. Solo se abre con tu clave de recuperación.</p>
+    <div class="caja"><b>💾 Copia en un archivo</b><p class="nota">Archivo cifrado con todo. Solo se abre con tu clave de recuperación. Al guardarla en «Archivos» puedes elegir iCloud Drive o Google Drive.</p><p class="nota" id="copiaUltima"></p>
       <div class="fila" style="margin-bottom:0"><button class="btn" id="bExport">Hacer copia</button><button class="btn" id="bImport">Recuperar copia</button></div>
       <input id="fImport" type="file" hidden></div>
   </div>
@@ -293,8 +295,9 @@ main{padding:4px 16px 130px}
     <input id="nFecha" type="date">
     <div id="nCita" class="caja" hidden>
       <b>🩺 Cita médica</b>
+      <p class="nota" id="cNota">Si no pones el día, lo leo yo del papel al guardar.</p>
       <label for="cFecha">Día de la cita</label><input id="cFecha" type="date">
-      <label for="cHora">Hora</label><input id="cHora" type="time" value="09:00">
+      <label for="cHora">Hora</label><input id="cHora" type="time">
       <label for="cLugar">Dónde / médico</label><input id="cLugar" type="text" placeholder="Ej.: Centro de salud Peligros, Dra. …">
       <label for="cAviso">Recordármelo</label>
       <select id="cAviso"><option value="1440">1 día antes</option><option value="120">2 horas antes</option><option value="both" selected>1 día antes y 2 horas antes</option></select>

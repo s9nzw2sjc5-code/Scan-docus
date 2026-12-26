@@ -1,5 +1,5 @@
 // Guarda la app (nunca los documentos) para que abra sin conexión.
-const C = 'papeles-v12';
+const C = 'papeles-v13';
 const LECTOR = 'papeles-lector-1'; // lector de texto y de PDF (pesan mucho y no cambian: se bajan una sola vez). Subir el número si se cambian ocr/ o pdf/.
 const A = ['./', 'index.html', 'app.js', 'cifrado.js', 'escaneo.js', 'extraer.js', 'drive.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(C).then(c => c.addAll(A.map(u => new Request(u, { cache: 'reload' }))))); self.skipWaiting(); });

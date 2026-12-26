@@ -4,14 +4,14 @@ const RAIZ = path.join(__dirname, '..'), SHOTS = process.argv[2];
 const tipos = { html: 'text/html', js: 'text/javascript', mjs: 'text/javascript', png: 'image/png', webmanifest: 'application/manifest+json', gz: 'application/octet-stream' };
 const srv = http.createServer((q, r) => {
   let p = decodeURIComponent(q.url.split('?')[0]).replace(/^\/Scan-docus\//, ''); if (!p) p = 'index.html';
-  try { let b = fs.readFileSync(path.join(RAIZ, p)); if (p === 'drive.js') b = b.toString().replace("GOOGLE_CLIENT_ID = ''", "GOOGLE_CLIENT_ID = 'prueba.apps.googleusercontent.com'"); r.writeHead(200, { 'content-type': tipos[p.split('.').pop()] || 'text/plain' }); r.end(b); }
+  try { let b = fs.readFileSync(path.join(RAIZ, p)); if (p === 'drive.js') b = b.toString().replace(/GOOGLE_CLIENT_ID = '[^']*'/, "GOOGLE_CLIENT_ID = 'prueba.apps.googleusercontent.com'"); r.writeHead(200, { 'content-type': tipos[p.split('.').pop()] || 'text/plain' }); r.end(b); }
   catch (e) { r.writeHead(404); r.end(); }
 });
 let bien = 0, mal = 0; const ok = (c, t) => { c ? bien++ : mal++; console.log((c ? '✓ ' : '✗ ') + t); };
 const PIN = '482915', papel = (titulo, l) => `<body style="margin:0;background:#fff;font:34px Arial;padding:60px;width:900px;height:1150px"><h2>${titulo}</h2>${l.map(x => `<p>${x}</p>`).join('')}`;
 (async () => {
   await new Promise(r => srv.listen(0, r)); const URL_ = `http://localhost:${srv.address().port}/Scan-docus/`;
-  const nav = await chromium.launch(), drive = new Map(), peticiones = []; let n = 0, ultimaAuth;
+  const nav = await chromium.launch(), drive = new Map(), eventos = new Map(), apuntes = {}; let calendarios = 0, sinCal = false; const enviado = [], peticiones = []; let n = 0, ultimaAuth;
   const img = async (nombre, html) => { const p = await nav.newPage({ viewport: { width: 1020, height: 1270 } }); await p.setContent(html); const f = path.join(require('os').tmpdir(), nombre); await p.screenshot({ path: f }); await p.close(); return f; };
   const f = new Date(Date.now() + 25 * 864e5), dd = String(f.getDate()).padStart(2, '0'), mm = String(f.getMonth() + 1).padStart(2, '0'), iso = `${f.getFullYear()}-${mm}-${dd}`;
   const cita = await img('cita.png', papel('ORDEN DE CLINICA', ['Fecha de emision: 01/12/2026', `Fecha cita: ${dd}/${mm}/${f.getFullYear()}`, 'Hora: 08:50', 'Especialidad: Traumatologia', 'Hospital de Ejemplo']));
@@ -24,6 +24,15 @@ const PIN = '482915', papel = (titulo, l) => `<body style="margin:0;background:#
     await c.route('https://www.googleapis.com/**', async r => {
       const q = r.request(), u = new URL(q.url()), h = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' };
       if (q.method() === 'OPTIONS') return r.fulfill({ status: 204, headers: h });
+      if (u.pathname.startsWith('/calendar/')) {
+        const j = o => r.fulfill({ status: 200, headers: h, json: o }), no = c => r.fulfill({ status: c, headers: h, body: '' }), cuerpo = q.postData() || ''; if (cuerpo) enviado.push(cuerpo);
+        if (u.pathname.endsWith('/calendars')) { calendarios++; sinCal = false; return j({ id: 'cal1@group.calendar.google.com' }); }
+        const ev = u.pathname.split('/events/')[1]; if (sinCal) return no(404);
+        if (q.method() === 'DELETE') { const habia = eventos.delete(ev); return no(habia ? 204 : 410); }
+        if (q.method() === 'PUT') { if (!eventos.has(ev)) return no(404); eventos.set(ev, JSON.parse(cuerpo)); return j({}); }
+        const e = JSON.parse(cuerpo); eventos.set(e.id, e); return j(e);
+      }
+      if (u.pathname.endsWith('/files/carpeta')) { if (q.method() === 'PATCH') Object.assign(apuntes, JSON.parse(q.postData()).appProperties); return r.fulfill({ status: 200, headers: h, json: { id: 'carpeta', appProperties: apuntes } }); }
       const json = o => r.fulfill({ status: 200, headers: h, json: o }), id = u.pathname.split('/files/')[1];
       if (u.searchParams.get('alt') === 'media') return r.fulfill({ status: 200, headers: h, body: drive.get(id).cuerpo });
       if (u.pathname.includes('/upload/')) { const b = q.postDataBuffer().toString('latin1'); const doc = /"doc":"([^"]+)"/.exec(b)[1], cuerpo = /\r\n\r\n(\{"app":"papeles"[\s\S]*?)\r\n--/.exec(b)[1], k = id || 'f' + ++n; drive.set(k, { doc, cuerpo }); return json({ id: k }); }
@@ -76,9 +85,20 @@ const PIN = '482915', papel = (titulo, l) => `<body style="margin:0;background:#
 
   // 5. Drive (de mentira): entrar, subir, no dejar el permiso en la dirección
   await p.click('#bAjustes'); await p.click('#dConectar'); await p.waitForFunction(() => typeof docs !== 'undefined' && docs.length === 2 && docs.every(d => d.subido), null, { timeout: 30000 });
-  ok(ultimaAuth.get('redirect_uri') === URL_ && ultimaAuth.get('scope').endsWith('/drive.file'), 'pide solo el permiso mínimo y vuelve a la app');
+  ok(ultimaAuth.get('redirect_uri') === URL_ && ultimaAuth.get('scope') === 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/calendar.app.created', 'pide solo el permiso mínimo y vuelve a la app');
   ok(drive.size === 2 && !p.url().includes('token'), 'sube los 2 documentos y limpia la dirección'); await shot(p, '4-drive');
   ok(![...drive.values()].some(x => /Traumatolog|Cardiolog|Inventada/i.test(x.cuerpo)), 'lo subido a Drive va cifrado');
+  // 5b. Citas en Google Calendar: solo «Cita médica», día y hora
+  const evs = () => [...eventos.values()], sinc = () => p.evaluate(async () => { await sincronizar(); });
+  ok(calendarios === 1 && evs().length === 1 && evs()[0].start.dateTime === iso + 'T08:50:00' && evs()[0].end.dateTime === iso + 'T09:20:00', 'la cita pasa al calendario con su día y hora');
+  ok(evs()[0].summary === 'Cita médica' && Object.keys(evs()[0]).sort().join() === 'end,id,reminders,start,status,summary,visibility' && !/Traumat|Hospital|Ejemplo|Cambiado|Orden/i.test(enviado.join()), 'no sale nada más que «Cita médica»');
+  const conCita = async c => { await p.evaluate(async c => { const d = [...docs, ...papelera].find(x => x.cita); await actualizarMeta(d, c.cita ? { cita: { ...d.cita, ...c.cita } } : c); await recargar(); }, c); await sinc(); };
+  await conCita({ cita: { hora: '23:45' } }); ok(evs().length === 1 && evs()[0].end.dateTime.endsWith('T00:15:00') && evs()[0].end.dateTime > evs()[0].start.dateTime, 'si cambia la hora, se corrige sin duplicar');
+  await conCita({ cita: { sinHora: true } }); ok(evs()[0].start.date === iso && evs()[0].end.date > iso && !evs()[0].start.dateTime, 'sin hora conocida va como día completo');
+  await conCita({ borrado: Date.now() }); ok(evs().length === 0, 'al borrar el papel se quita la cita');
+  await conCita({ borrado: null }); ok(evs().length === 1, 'al recuperarlo vuelve');
+  sinCal = true; await conCita({ cita: { sinHora: false, hora: '10:00' } }); await sinc(); ok(calendarios === 1 && await p.evaluate(() => !Agenda.activa && docs.every(d => d.subido)) && await p.isVisible('#dAgenda'), 'si ella borra el calendario no lo crea de nuevo, y Drive sigue');
+  await p.click('#dAgenda'); await p.waitForFunction(() => typeof docs !== 'undefined' && docs.some(d => d.agenda), null, { timeout: 30000 }); ok(calendarios === 2, '«Pasar mis citas» lo vuelve a crear');
   // Permiso falsificado (estado que no coincide): se rechaza
   await p.goto('about:blank'); await p.goto(URL_ + '#state=otro&access_token=malo'); await p.waitForFunction(() => typeof docs !== 'undefined' && docs.length === 2); ok(await p.evaluate(() => !Drive.token), 'rechaza un permiso que no ha pedido la app');
 
@@ -88,6 +108,7 @@ const PIN = '482915', papel = (titulo, l) => `<body style="margin:0;background:#
   await m.evaluate(() => { Drive.token = null; }); await m.click('#dTraer'); // permiso caducado: va a Google y al volver sigue con lo que ibas a hacer
   await m.waitForFunction(() => typeof docs !== 'undefined' && docs.length === 2, null, { timeout: 30000 }); await m.waitForTimeout(1000);
   ok(/He traído 2/.test(m.dialogos.join()), 'en un móvil nuevo recupera los 2 desde Drive');
+  ok(calendarios === 2 && eventos.size === 1, 'el móvil nuevo usa el mismo calendario y no duplica citas');
   ok(!peticiones.some(u => !u.startsWith('blob:') && !u.startsWith('data:') && !/^https?:\/\/(localhost|accounts\.google\.com|www\.googleapis\.com)[:/]/.test(u)), 'no llama a nadie más');
   await nav.close(); srv.close(); console.log(`\n${bien} bien, ${mal} mal`); process.exit(mal ? 1 : 0);
 })().catch(e => { console.error('FALLO', e); process.exit(1); });

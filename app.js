@@ -20,7 +20,7 @@ const carpetaSegura = c => CARPETAS.some(x => x.id === c) ? c : 'Casa';
 
 /* ---------- Almacén cifrado ---------- */
 // Registro en IndexedDB: { id, meta: cifrado(JSON), paginas: [{w,h,ct}], pdf: ct|null }
-const CAMPOS_META = ['id', 'creado', 'titulo', 'carpeta', 'fecha', 'nota', 'cita', 'miniatura', 'texto', 'datos', 'pdfNombre', 'driveId', 'subido', 'borrado', 'tituloAuto', 'modificado', 'citaPendiente'];
+const CAMPOS_META = ['id', 'creado', 'titulo', 'carpeta', 'fecha', 'nota', 'cita', 'miniatura', 'texto', 'datos', 'pdfNombre', 'driveId', 'subido', 'borrado', 'tituloAuto', 'modificado', 'citaPendiente', 'agenda'];
 async function guardarDoc(plano) {
   const meta = {}; CAMPOS_META.forEach(k => meta[k] = plano[k]);
   const rec = { id: plano.id, meta: await Cifrado.cifrarJSON(meta), pdf: null, paginas: [] };
@@ -74,6 +74,7 @@ async function recargar() {
 async function vaciarCaducados(todo) {
   for (const d of papelera.filter(d => todo || Date.now() - d.borrado > 30 * 864e5)) {
     if (d.driveId) { const cola = JSON.parse(localStorage.getItem('drive.borrar') || '[]'); cola.push(d.driveId); localStorage.setItem('drive.borrar', JSON.stringify(cola)); }
+    if (d.agenda) { const cola = JSON.parse(localStorage.getItem('agenda.borrar') || '[]'); cola.push(await Agenda.idEvento(d.id)); localStorage.setItem('agenda.borrar', JSON.stringify(cola)); }
     await Ajustes.op('docs', 'readwrite', s => s.delete(d.id));
   }
 }
@@ -747,11 +748,29 @@ $('#bCambiarPin').onclick = async () => {
 };
 
 /* ---------- Google Drive (copias cifradas) ---------- */
-let sincronizando = false, errorDrive = '';
+let sincronizando = false, errorDrive = '', errorAgenda = '';
+const citasPorPasar = () => Agenda.activa ? [...docs, ...papelera].filter(d => (d.agenda || '') !== Agenda.clave(d, hoyISO())) : [];
+async function sincronizarAgenda() {
+  if (!Agenda.activa) return;
+  errorAgenda = '';
+  try {
+    const cola = JSON.parse(localStorage.getItem('agenda.borrar') || '[]');
+    while (cola.length) { await Agenda.quitar(cola[0]); cola.shift(); localStorage.setItem('agenda.borrar', JSON.stringify(cola)); }
+    for (const d of citasPorPasar()) {
+      const clave = Agenda.clave(d, hoyISO());
+      if (clave) await Agenda.poner(d.id, clave); else await Agenda.quitar(await Agenda.idEvento(d.id));
+      await actualizarMeta(d, { agenda: clave });
+    }
+  } catch (e) {
+    errorAgenda = e.message;
+    if (e.sinCalendario) for (const d of [...docs, ...papelera].filter(x => x.agenda)) await actualizarMeta(d, { agenda: '' });
+  }
+}
 async function sincronizar() {
   if (!Cifrado.clave || !Drive.configurado || !Drive.conectado || sincronizando || !Drive.tokenValido) return pintarDrive();
   sincronizando = true; errorDrive = ''; pintarDrive();
   try {
+    await sincronizarAgenda();
     const cola = JSON.parse(localStorage.getItem('drive.borrar') || '[]');
     while (cola.length) { try { await Drive.aPapelera(cola[0]); } catch (e) { if (e.token) throw e; } cola.shift(); localStorage.setItem('drive.borrar', JSON.stringify(cola)); }
     for (const d of [...docs, ...papelera].filter(x => !x.subido)) { const driveId = await Drive.subir(d, await paquete(d.id)); await actualizarMeta(d, { driveId, subido: true }); }
@@ -760,12 +779,13 @@ async function sincronizar() {
 }
 function pintarDrive() {
   const caja = $('#driveCaja'), aviso = $('#avisoDrive');
-  const pendientes = docs.filter(d => !d.subido).length + JSON.parse(localStorage.getItem('drive.borrar') || '[]').length;
+  const pendientes = docs.filter(d => !d.subido || citasPorPasar().includes(d)).length + JSON.parse(localStorage.getItem('drive.borrar') || '[]').length;
   aviso.innerHTML = avisoCopia();
   if (!Drive.configurado) { caja.innerHTML = `<b>☁️ Copia en Google Drive</b><p class="nota">Aún sin activar. Mientras tanto, usa la copia en un archivo de más abajo.</p>`; return; }
-  if (!Drive.conectado) { caja.innerHTML = `<b>☁️ Copia en Google Drive</b><p class="nota">Guarda una copia <b>cifrada</b> de cada documento en tu Drive (carpeta «Papeles (cifrado)»). Google no puede leerla. La app solo ve lo que crea ella.</p>${errorDrive ? `<p class="nota">⚠️ ${esc(errorDrive)}</p>` : ''}<button class="btn p" id="dConectar">Conectar Google Drive</button>`; return; }
+  if (!Drive.conectado) { caja.innerHTML = `<b>☁️ Copia en Google Drive</b><p class="nota">Guarda una copia <b>cifrada</b> de cada documento en tu Drive (carpeta «Papeles (cifrado)»). Google no puede leerla. La app solo ve lo que crea ella.</p><p class="nota">📅 También pasa tus citas a un calendario «Papeles» de tu Google Calendar, para verlas en Segundo Cerebro. Eso no va cifrado, y por eso solo pone «Cita médica», el día y la hora.</p>${errorDrive ? `<p class="nota">⚠️ ${esc(errorDrive)}</p>` : ''}<button class="btn p" id="dConectar">Conectar Google Drive</button>`; return; }
   const estado = sincronizando ? 'Subiendo…' : errorDrive ? '⚠️ ' + esc(errorDrive) : pendientes ? `${pendientes} cambio(s) por subir` : 'Todo copiado ✅';
-  caja.innerHTML = `<b>☁️ Google Drive</b><p class="nota">${estado}</p><div class="fila" style="margin-bottom:0">${pendientes && !sincronizando ? '<button class="btn p" id="dSubir">Subir ahora</button>' : ''}<button class="btn" id="dTraer">Traer de Drive</button><button class="btn r" id="dQuitar">Desconectar</button></div>`;
+  caja.innerHTML = `<b>☁️ Google Drive</b><p class="nota">${estado}</p><div class="fila" style="margin-bottom:0">${pendientes && !sincronizando ? '<button class="btn p" id="dSubir">Subir ahora</button>' : ''}<button class="btn" id="dTraer">Traer de Drive</button><button class="btn r" id="dQuitar">Desconectar</button></div>
+    <p class="nota" style="margin-top:12px">📅 ${errorAgenda ? '⚠️ ' + esc(errorAgenda) + '. ' : ''}${Agenda.activa ? 'Tus citas pasan a Google Calendar solo como «Cita médica», con el día y la hora.' : 'Las citas no se están pasando a Google Calendar.'}</p>${Agenda.activa ? '' : '<button class="btn" id="dAgenda">Pasar mis citas</button>'}`;
   if (pendientes && !Drive.tokenValido && !sincronizando) aviso.innerHTML = `<div class="aviso">☁️ Hay ${pendientes} cambio(s) sin copiar en Drive. <button class="btn" id="dSubir2">Subir ahora</button></div>`;
 }
 async function conToken(fn, primera) {
@@ -775,8 +795,9 @@ async function conToken(fn, primera) {
 document.addEventListener('click', e => {
   const id = e.target.id;
   if (id === 'dConectar') conToken(sincronizar, true);
+  if (id === 'dAgenda') { Drive.token = null; conToken(sincronizar, true); }
   if (id === 'dSubir' || id === 'dSubir2') conToken(sincronizar);
-  if (id === 'dQuitar' && confirm('¿Desconectar Google Drive? Las copias cifradas que ya están en Drive se quedan allí.')) { Drive.desconectar(); (async () => { for (const d of [...docs, ...papelera]) await actualizarMeta(d, { subido: false }); pintar(); })(); }
+  if (id === 'dQuitar' && confirm('¿Desconectar Google Drive? Las copias cifradas que ya están en Drive y las citas del calendario se quedan allí.')) { Drive.desconectar(); (async () => { for (const d of [...docs, ...papelera]) await actualizarMeta(d, { subido: false, agenda: '' }); pintar(); })(); }
   if (id === 'copiaYa') hacerCopia();
   if (id === 'copiaLuego') { localStorage.setItem('copia.luego', Date.now() + 7 * 864e5); pintar(); }
   if (id === 'dTraer') conToken(traerDeDrive);

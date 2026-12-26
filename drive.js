@@ -1,7 +1,7 @@
 'use strict';
 /* Copia en Google Drive: cada documento se sube CIFRADO a la carpeta «Papeles (cifrado)». Google no puede leerlo.
    Permiso «drive.file»: la app solo ve los archivos que ha creado ella. */
-const GOOGLE_CLIENT_ID = ''; // se rellena al crear el permiso en Google Cloud
+const GOOGLE_CLIENT_ID = '12365227419-1dl0g7to797dkkp3p3brriasa4tk522m.apps.googleusercontent.com'; // público: identifica la app, no es un secreto
 const Drive = {
   scope: 'https://www.googleapis.com/auth/drive.file',
   scopeAgenda: 'https://www.googleapis.com/auth/calendar.app.created', // solo el calendario que crea esta app: no ve el resto de la agenda
@@ -16,7 +16,7 @@ const Drive = {
     const estado = Cifrado.b64(crypto.getRandomValues(new Uint8Array(18))).replace(/[+/=]/g, 'x');
     localStorage.setItem('drive.vuelta', JSON.stringify({ estado, accion: accion || 'subir', hora: Date.now() }));
     const p = { client_id: GOOGLE_CLIENT_ID, redirect_uri: this.vuelta, response_type: 'token', scope: this.scope + ' ' + this.scopeAgenda, state: estado };
-    if (primeraVez) p.prompt = 'consent';
+    if (primeraVez) p.prompt = 'select_account consent'; // que elija cuenta: hay varias en el móvil
     location.assign('https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams(p));
     return new Promise(() => {}); // la página se va a Google
   },

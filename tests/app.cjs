@@ -4,7 +4,7 @@ const RAIZ = path.join(__dirname, '..'), SHOTS = process.argv[2];
 const tipos = { html: 'text/html', js: 'text/javascript', mjs: 'text/javascript', png: 'image/png', webmanifest: 'application/manifest+json', gz: 'application/octet-stream' };
 const srv = http.createServer((q, r) => {
   let p = decodeURIComponent(q.url.split('?')[0]).replace(/^\/Scan-docus\//, ''); if (!p) p = 'index.html';
-  try { let b = fs.readFileSync(path.join(RAIZ, p)); if (p === 'drive.js') b = b.toString().replace("GOOGLE_CLIENT_ID = ''", "GOOGLE_CLIENT_ID = 'prueba.apps.googleusercontent.com'"); r.writeHead(200, { 'content-type': tipos[p.split('.').pop()] || 'text/plain' }); r.end(b); }
+  try { let b = fs.readFileSync(path.join(RAIZ, p)); if (p === 'drive.js') b = b.toString().replace(/GOOGLE_CLIENT_ID = '[^']*'/, "GOOGLE_CLIENT_ID = 'prueba.apps.googleusercontent.com'"); r.writeHead(200, { 'content-type': tipos[p.split('.').pop()] || 'text/plain' }); r.end(b); }
   catch (e) { r.writeHead(404); r.end(); }
 });
 let bien = 0, mal = 0; const ok = (c, t) => { c ? bien++ : mal++; console.log((c ? '✓ ' : '✗ ') + t); };

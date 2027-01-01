@@ -20,7 +20,7 @@ const carpetaSegura = c => CARPETAS.some(x => x.id === c) ? c : 'Casa';
 
 /* ---------- Almacén cifrado ---------- */
 // Registro en IndexedDB: { id, meta: cifrado(JSON), paginas: [{w,h,ct}], pdf: ct|null }
-const CAMPOS_META = ['id', 'creado', 'titulo', 'carpeta', 'fecha', 'nota', 'cita', 'miniatura', 'texto', 'datos', 'pdfNombre', 'driveId', 'subido', 'borrado', 'tituloAuto', 'modificado', 'citaPendiente', 'agenda'];
+const CAMPOS_META = ['id', 'creado', 'titulo', 'carpeta', 'fecha', 'nota', 'cita', 'miniatura', 'texto', 'datos', 'pdfNombre', 'driveId', 'subido', 'borrado', 'tituloAuto', 'modificado', 'citaPendiente', 'agenda', 'lectura'];
 async function guardarDoc(plano) {
   const meta = {}; CAMPOS_META.forEach(k => meta[k] = plano[k]);
   const rec = { id: plano.id, meta: await Cifrado.cifrarJSON(meta), pdf: null, paginas: [] };
@@ -495,7 +495,16 @@ $('#nPaginas').addEventListener('click', async e => {
 });
 async function miniDeBlob(blob) { const c = await aCanvas(blob), t = document.createElement('canvas'), k = 240 / Math.max(c.width, c.height); t.width = c.width * k; t.height = c.height * k; t.getContext('2d').drawImage(c, 0, 0, t.width, t.height); return t.toDataURL('image/jpeg', 0.7); }
 async function aCanvas(blob) {
-  const bm = await createImageBitmap(blob), c = document.createElement('canvas'); c.width = bm.width; c.height = bm.height; c.getContext('2d').drawImage(bm, 0, 0); return c;
+  if (typeof createImageBitmap === 'function') try {
+    const bm = await createImageBitmap(blob), c = document.createElement('canvas');
+    try { c.width = bm.width; c.height = bm.height; c.getContext('2d').drawImage(bm, 0, 0); return c; }
+    finally { bm.close?.(); }
+  } catch (e) { /* Safari puede rechazar ciertos formatos; usar su decodificador normal */ }
+  const u = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise((ok, mal) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => mal(new Error('No se pudo abrir la página')); i.src = u; });
+    const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight; c.getContext('2d').drawImage(img, 0, 0); return c;
+  } finally { URL.revokeObjectURL(u); }
 }
 /* Arrastrar para ordenar: mantener pulsado 300 ms y mover. */
 const arrastre = { hecho: false };
@@ -553,68 +562,121 @@ $('#nGuardar').onclick = async () => {
   const titulo = $('#nTitulo').value.trim() || `${nombreCarpeta(sesion.carpeta)} ${fechaBonita($('#nFecha').value || hoyISO())}`;
   let cita = null;
   if (sesion.carpeta === 'Citas') {
-    const seLeera = sesion.paginas.some(p => p.base) || (sesion.pdf && !sesion.datos?.texto);
+    const seLeera = sesion.paginas.some(p => p.base || p.final) || (sesion.pdf && !sesion.datos?.texto);
     if (!$('#cFecha').value && !seLeera) { alert('Pon el día de la cita para poder avisarte.'); $('#cFecha').focus(); return; }
     if ($('#cFecha').value) cita = { fecha: $('#cFecha').value, hora: $('#cHora').value || '09:00', sinHora: !$('#cHora').value, lugar: $('#cLugar').value.trim(), aviso: $('#cAviso').value };
   }
   cargando(true, 'Guardando cifrado…');
   try {
-    const paginas = [], paraLeer = [];
+    const paginas = [];
     for (const p of sesion.paginas) {
       if (p.guardada) { paginas.push({ blob: p.guardada.blob, w: p.guardada.w, h: p.guardada.h }); continue; }
       if (p.final) { paginas.push({ blob: await aBlob(p.final), w: p.final.width, h: p.final.height }); continue; }
       const c = aplicarFiltro(p.base);
-      paginas.push({ blob: await aBlob(c), w: c.width, h: c.height }); paraLeer.push(c);
+      paginas.push({ blob: await aBlob(c), w: c.width, h: c.height });
     }
     const ant = sesion.datos || {}, primera = sesion.paginas[0];
+    const necesitaLeer = sesion.pdf ? !ant.texto : !sesion.datos || sesion.paginas.length !== ant.paginas?.length || sesion.paginas.some((p, i) => p.guardada !== ant.paginas?.[i]) || !ant.texto;
     const datos = sesion.datos ? { ...(ant.datos || {}), tipo: $('#xTipo').value.trim(), especialidad: $('#xEsp').value.trim(), medico: $('#xMedico').value.trim(), centro: $('#xCentro').value.trim(), proxima: $('#xProx').value } : null;
+    if (datos) {
+      datos.manuales = { ...(ant.datos?.manuales || {}) };
+      for (const k of ['tipo', 'especialidad', 'medico', 'centro', 'proxima']) if (datos[k] !== (ant.datos?.[k] || '')) datos.manuales[k] = true;
+    }
     if (datos && datos.proxima !== (ant.datos?.proxima || '')) datos.proximaHora = ''; // la hora era de la otra fecha
     const doc = { id: sesion.id || (Date.now().toString(36) + crypto.getRandomValues(new Uint32Array(1))[0].toString(36)), creado: sesion.creado || Date.now(),
       titulo, carpeta: sesion.carpeta, fecha: $('#nFecha').value || hoyISO(), nota: $('#nNota').value.trim(), cita, paginas, pdf: sesion.pdf || null,
       pdfNombre: sesion.pdf?.name, miniatura: sesion.pdf ? (ant.miniatura || ICONO_PDF) : primera.guardada ? (primera.guardada === ant.paginas?.[0] ? ant.miniatura : await miniDeBlob(primera.guardada.blob)) : vistaPagina(primera),
       tituloAuto: !$('#nTitulo').value.trim(), texto: ant.texto || '', datos: datos || ant.datos || null, driveId: ant.driveId, subido: false, modificado: Date.now(),
-      citaPendiente: sesion.carpeta === 'Citas' && !cita };
+      citaPendiente: sesion.carpeta === 'Citas' && !cita, lectura: necesitaLeer ? { estado: 'pendiente' } : ant.lectura };
     await guardarDoc(doc);
-    const citaCambiada = cita && JSON.stringify(cita) !== JSON.stringify(ant.cita), leerElPdf = sesion.pdf && !ant.texto;
+    const citaCambiada = cita && JSON.stringify(cita) !== JSON.stringify(ant.cita);
     sesion = null; await recargar(); await abrirDoc(doc.id, citaCambiada);
-    if (paraLeer.length || leerElPdf) leerDocumento(doc.id, paraLeer, leerElPdf ? doc.pdf : null); else sincronizar();
+    if (necesitaLeer) leerDocumento(doc.id); else sincronizar();
   } catch (err) { alert('No se ha podido guardar: ' + (err.message || err) + '\nPuede que el móvil esté sin espacio.'); }
   finally { cargando(false); }
 };
 
 /* ---------- Leer el texto y sacar datos (en el móvil) ---------- */
-let leyendo = 0;
+let leyendo = 0, colaLectura = Promise.resolve();
 const leidos = {}; // id -> promesa (para las pruebas)
-function leerDocumento(id, canvases, pdf, deNuevo) { return (leidos[id] = leerDocumento2(id, canvases, pdf, deNuevo)); }
-async function leerDocumento2(id, canvases, pdf, deNuevo) {
+let paginaLectura = '';
+function leerDocumento(id) {
   leyendo++; pintarLectura();
+  // La fuente se obtiene al empezar el trabajo: páginas guardadas en orden, no solo las recién añadidas.
+  const trabajo = colaLectura.then(() => leerDocumento2(id));
+  leidos[id] = trabajo; colaLectura = trabajo.catch(() => {});
+  return trabajo;
+}
+async function leerDocumento2(id) {
+  const antes = docs.find(x => x.id === id);
+  const clave = Cifrado.clave;
+  const sigue = () => Cifrado.clave === clave && docs.find(x => x.id === id)?.modificado === antes?.modificado;
+  const progreso = (i, n) => { paginaLectura = ' · página ' + i + ' de ' + n; pintarLectura(); };
   try {
-    let texto = '';
-    if (pdf) { const r = await leerPdf(pdf); texto = r.texto; canvases = r.canvases; const d = docs.find(x => x.id === id); if (r.miniatura && d) await actualizarMeta(d, { miniatura: r.miniatura }); }
-    if (texto.replace(/\s/g, '').length < 80) for (const c of canvases.slice(0, 6)) texto += '\n' + await Lector.leer(c);
-    const d = docs.find(x => x.id === id); if (!d) return;
-    // Si añades páginas a un documento, su texto se suma al que ya tenía y no se pisa lo que ya estaba puesto.
-    if (!deNuevo && d.texto) texto = d.texto + '\n' + texto;
-    texto = texto.replace(/[ \t]+/g, ' ').trim().slice(0, 40000);
-    if (deNuevo && !texto) return alert('No consigo leer nada en este documento. Prueba a repetir la foto con más luz.');
-    const datos = juntarDatos(d.datos, extraerDatos(texto), deNuevo);
-    const cambios = { texto, datos, subido: false };
-    if (d.citaPendiente && datos.proxima) { cambios.cita = { fecha: datos.proxima, hora: datos.proximaHora || '09:00', sinHora: !datos.proximaHora, lugar: datos.centro || '', aviso: 'both' }; cambios.citaPendiente = false; }
-    if (d.tituloAuto && (datos.tipo || datos.especialidad)) { const t = [datos.tipo || 'documento', datos.especialidad].filter(Boolean).join(' de '); cambios.titulo = t[0].toUpperCase() + t.slice(1); cambios.tituloAuto = false; }
-    await actualizarMeta(d, cambios);
-    if (abierto && abierto.id === id && $('#pVer').classList.contains('on')) await abrirDoc(id, !!cambios.cita); else pintar();
-  } catch (e) { console.warn('lectura', e); }
-  finally { leyendo--; pintarLectura(); sincronizar(); }
+    if (!antes || !clave) return;
+    const P = await descifrarDoc(antes);
+    let r;
+    if (P.pdf) r = await leerPdf(P.pdf, progreso);
+    else {
+      const total = P.paginas.length, limite = Math.min(total, MAX_PAGINAS_LECTURA), partes = [], dudosas = [];
+      for (let i = 0; i < limite; i++) {
+        if (!sigue()) return;
+        progreso(i + 1, total); let c;
+        try {
+          c = await aCanvas(P.paginas[i].blob);
+          const lect = await Lector.leer(c);
+          partes.push(lect.texto);
+          if (!lect.texto || lect.confianza < 75) dudosas.push(i + 1);
+        } catch (e) { dudosas.push(i + 1); partes.push(''); }
+        finally { if (c) c.width = c.height = 0; }
+      }
+      r = { texto: partes.join('\n\n'), total, leidas: limite, dudosas };
+    }
+    if (!sigue()) return; // documento editado o bloqueado mientras leíamos
+    const d = docs.find(x => x.id === id);
+    let texto = r.texto.replace(/[ \t]+/g, ' ').trim();
+    const limitado = texto.length > MAX_TEXTO_LECTURA || r.leidas < r.total;
+    texto = texto.slice(0, MAX_TEXTO_LECTURA);
+    const parcial = limitado || r.dudosas.length > 0;
+    const lectura = { estado: !texto ? 'error' : parcial ? 'parcial' : 'completa', total: r.total, leidas: r.leidas, dudosas: r.dudosas, limitado };
+    // Una lectura parcial no destruye texto anterior ni cambios manuales.
+    if (!texto || (parcial && d.texto)) {
+      await actualizarMeta(d, { lectura, subido: false });
+    } else {
+      const nuevos = extraerDatos(texto);
+      const datos = juntarDatos(d.datos, nuevos, true, d.texto);
+      const cambios = { texto, datos, lectura, subido: false };
+      if (r.miniatura) cambios.miniatura = r.miniatura;
+      if (!parcial && d.citaPendiente && datos.proxima && datos.proximaHora) { cambios.cita = { fecha: datos.proxima, hora: datos.proximaHora, sinHora: false, lugar: datos.centro || '', aviso: 'both' }; cambios.citaPendiente = false; }
+      if (!parcial && d.tituloAuto && (datos.tipo || datos.especialidad)) { const t = [datos.tipo || 'documento', datos.especialidad].filter(Boolean).join(' de '); cambios.titulo = t[0].toUpperCase() + t.slice(1); cambios.tituloAuto = false; }
+      await actualizarMeta(d, cambios);
+    }
+    if (abierto && abierto.id === id && $('#pVer').classList.contains('on')) await abrirDoc(id); else pintar();
+  } catch (e) {
+    console.warn('lectura', e);
+    if (sigue() && antes) { await actualizarMeta(docs.find(x => x.id === id), { lectura: { estado: 'error' }, subido: false }).catch(() => {}); if (abierto?.id === id && $('#pVer').classList.contains('on')) await abrirDoc(id).catch(() => {}); }
+  } finally { leyendo--; paginaLectura = ''; pintarLectura(); if (Cifrado.clave === clave) sincronizar(); }
 }
 // Cuando mejora la lectura de fechas, repasa los documentos ya leídos (solo con su texto, sin volver a escanear).
 const LECTOR_V = 4;
 // Une lo que ya había con lo recién leído. Lo que ya estaba (quizá corregido a mano) manda, salvo que se pida leer de nuevo.
-function juntarDatos(antes, nuevos, mandaLoNuevo) {
+function juntarDatos(antes, nuevos, mandaLoNuevo, textoAnterior) {
   const a = antes || {}, d = { ...a, leidoV: LECTOR_V };
-  if (/^cl[ií]nica (fecha|hora|d[ií]a|cita|paciente|n[ºo°])/i.test(d.centro || '')) d.centro = ''; // lo leía mal en «Orden de clínica»
-  for (const k of ['tipo', 'especialidad', 'medico', 'centro', 'proxima', 'proximaTexto']) if (nuevos[k] && (mandaLoNuevo || !d[k])) d[k] = nuevos[k];
+  const automaticos = textoAnterior ? extraerDatos(textoAnterior) : {};
+  const protegidos = { ...(a.manuales || {}) };
+  if (textoAnterior) for (const k of ['tipo', 'especialidad', 'medico', 'centro', 'proxima']) {
+    if (a[k] && a[k] !== automaticos[k]) protegidos[k] = true;
+  }
+  d.manuales = protegidos;
+  if (!protegidos.centro && /^cl[ií]nica (fecha|hora|d[ií]a|cita|paciente|n[ºo°])/i.test(d.centro || '')) d.centro = '';
+  for (const k of ['tipo', 'especialidad', 'medico', 'centro', 'proxima', 'proximaTexto']) {
+    if (protegidos[k]) continue;
+    if (mandaLoNuevo) d[k] = nuevos[k] || '';
+    else if (nuevos[k] && !d[k]) d[k] = nuevos[k];
+  }
   if (nuevos.fecha) d.fecha = nuevos.fecha;
-  if (nuevos.proxima && d.proxima === nuevos.proxima) d.proximaHora = nuevos.proximaHora || '';
+  if (!protegidos.proxima && d.proxima === nuevos.proxima) d.proximaHora = nuevos.proximaHora || '';
+  else if (!protegidos.proxima && mandaLoNuevo) d.proximaHora = '';
   return d;
 }
 async function releerViejos() {
@@ -625,20 +687,38 @@ async function releerViejos() {
   }
   if (n) pintar();
 }
-function pintarLectura() { $('#avisoLectura').innerHTML = leyendo ? '<div class="aviso">🔎 Leyendo el documento para sacar fechas y datos… (se hace en tu móvil)</div>' : ''; }
-async function leerPdf(file) {
+function pintarLectura() { $('#avisoLectura').innerHTML = leyendo ? '<div class="aviso">🔎 Leyendo el documento en tu móvil' + esc(paginaLectura) + '…</div>' : ''; }
+async function leerPdf(file, progreso) {
+  if (file.size > 80 * 1024 * 1024) throw new Error('PDF demasiado grande para leerlo en el móvil');
   const pdfjs = await import('./pdf/pdf.min.mjs');
   pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdf/pdf.worker.min.mjs', location.href).href;
-  const pdf = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()), isEvalSupported: false }).promise;
-  let texto = '', miniatura = null; const canvases = [];
-  for (let i = 1; i <= Math.min(pdf.numPages, 6); i++) {
-    const pag = await pdf.getPage(i);
-    texto += (await pag.getTextContent()).items.map(it => it.str + (it.hasEOL ? '\n' : ' ')).join('') + '\n';
-    const vp = pag.getViewport({ scale: 2 }), c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
-    await pag.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise; canvases.push(c);
-    if (i === 1) { const t = document.createElement('canvas'), k = 240 / Math.max(c.width, c.height); t.width = c.width * k; t.height = c.height * k; t.getContext('2d').drawImage(c, 0, 0, t.width, t.height); miniatura = t.toDataURL('image/jpeg', 0.7); }
-  }
-  return { texto, canvases, miniatura };
+  const tarea = pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()), isEvalSupported: false });
+  try {
+    const pdf = await tarea.promise;
+    return await leerPaginasPdf(pdf, {
+      progreso, reconocer: c => Lector.leer(c),
+      tieneImagen: async pag => {
+        const ops = await pag.getOperatorList();
+        return ops.fnArray.some((op, i) => {
+          const a = ops.argsArray[i] || [];
+          if (op === pdfjs.OPS.paintImageXObject) return (+a[1] || 0) * (+a[2] || 0) >= 300000;
+          if (op === pdfjs.OPS.paintInlineImageXObject) return (a[0]?.width || 0) * (a[0]?.height || 0) >= 300000;
+          return false;
+        });
+      },
+      renderizar: async (pag, primera) => {
+        const base = pag.getViewport({ scale: 1 }), escala = Math.min(3, 2400 / Math.max(base.width, base.height), Math.sqrt(4200000 / (base.width * base.height)));
+        const vp = pag.getViewport({ scale: escala }), c = document.createElement('canvas');
+        c.width = Math.ceil(vp.width); c.height = Math.ceil(vp.height);
+        try {
+          await pag.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+          let miniatura = null;
+          if (primera) { const t = document.createElement('canvas'), k = Math.min(1, 240 / Math.max(c.width, c.height)); t.width = Math.max(1, Math.round(c.width * k)); t.height = Math.max(1, Math.round(c.height * k)); t.getContext('2d').drawImage(c, 0, 0, t.width, t.height); miniatura = t.toDataURL('image/jpeg', 0.7); }
+          return { canvas: c, miniatura };
+        } catch (e) { c.width = c.height = 0; throw e; }
+      }
+    });
+  } finally { await tarea.destroy().catch(() => {}); }
 }
 
 /* ---------- Ver documento ---------- */
@@ -650,15 +730,17 @@ async function abrirDoc(id, avisarCita) {
   $('#vTitulo').textContent = P.titulo;
   $('#vInfo').innerHTML = `<span class="tag tag${P.carpeta}">${esc(nombreCarpeta(P.carpeta))}</span>${fechaBonita(P.fecha)} · ${P.pdf ? 'PDF' : P.paginas.length + ' pág.'}${P.nota ? '<br>' + esc(P.nota) : ''}`;
   const filas = [['Tipo', x.tipo], ['Especialidad', x.especialidad], ['Médico', x.medico], ['Centro', x.centro], ['Fecha que pone', fechaBonita(x.fecha)], ['Próxima cita o revisión', x.proxima ? fechaBonita(x.proxima) + (x.proximaHora ? ' · ' + x.proximaHora : '') : x.proximaTexto]].filter(f => f[1]);
+  const l = P.lectura;
+  const avisoLectura = l?.estado === 'parcial' ? '<p class="nota">⚠️ Lectura parcial: ' + (l.dudosas?.length ? 'revisa páginas ' + l.dudosas.join(', ') + '. ' : '') + (l.limitado ? 'Documento supera el límite de lectura. ' : '') + 'Comprueba los datos con el original. Si ya había texto, se ha conservado.</p>' : l?.estado === 'error' ? '<p class="nota">⚠️ No se ha podido completar la lectura. El documento original sigue guardado. Inténtalo de nuevo.</p>' : l?.estado === 'pendiente' ? '<p class="nota">Lectura pendiente. Puedes volver a intentarlo si se interrumpió.</p>' : '';
   $('#vDatos').innerHTML = P.datos ? `<div class="caja"><b>🔎 Datos leídos</b>${filas.length ? filas.map(([k, v]) => `<div class="cita"><span class="nota">${k}</span><span>${esc(v)}</span></div>`).join('') : '<p class="nota">No he encontrado fechas ni datos claros. Puedes ponerlos en «Editar».</p>'}
-    ${x.proxima && !P.cita ? `<div class="fila"><button class="btn" id="vIcsProx">📅 Recordarme la revisión</button></div>` : ''}<p class="nota">Si algo está mal, corrígelo en «Editar» o <button class="enlace" id="vReleer">vuelve a leerlo</button>.</p></div>`
-    : leyendo ? '' : `<div class="caja"><b>🔎 Sin leer</b><p class="nota">No llegué a leer este documento (se cerró la app o no había conexión la primera vez).</p><button class="btn" id="vReleer">Leerlo ahora</button></div>`;
-  if ($('#vReleer')) $('#vReleer').onclick = async () => { if (leyendo) return; const canvases = []; for (const p of P.paginas.slice(0, 6)) canvases.push(await aCanvas(p.blob)); window.scrollTo(0, 0); $('#vDatos').innerHTML = '<div class="aviso">🔎 Leyendo… puede tardar un poco.</div>'; await leerDocumento(id, canvases, P.pdf, true); if (abierto?.id === id && $('#pVer').classList.contains('on')) abrirDoc(id); };
+    ${x.proxima && x.proximaHora && !P.cita && (!l || l.estado === 'completa') ? `<div class="fila"><button class="btn" id="vIcsProx">📅 Recordarme la revisión</button></div>` : ''}${avisoLectura}<p class="nota">Si algo está mal, corrígelo en «Editar» o <button class="enlace" id="vReleer">vuelve a leerlo</button>.</p></div>`
+    : (leyendo && l?.estado === 'pendiente') ? '' : `<div class="caja"><b>🔎 Sin leer</b>${avisoLectura || '<p class="nota">No llegué a leer este documento.</p>'}<button class="btn" id="vReleer">Leerlo ahora</button></div>`;
+  if ($('#vReleer')) $('#vReleer').onclick = async () => { if (leyendo) return; window.scrollTo(0, 0); $('#vDatos').innerHTML = '<div class="aviso">🔎 Leyendo… puede tardar un poco.</div>'; await leerDocumento(id); if (abierto?.id === id && $('#pVer').classList.contains('on')) abrirDoc(id); };
   if ($('#vIcsProx')) $('#vIcsProx').onclick = () => compartirIcs({ ...P, cita: { fecha: x.proxima, hora: x.proximaHora || '09:00', lugar: x.centro || '', aviso: 'both' }, titulo: 'Revisión ' + (x.especialidad || P.titulo) });
   $('#vCitaCaja').innerHTML = P.cita ? `<div class="caja"><b>🩺 Cita: ${fechaBonita(P.cita.fecha)} ${P.cita.sinHora ? '' : 'a las ' + esc(P.cita.hora)}</b>${P.cita.lugar ? '<br>' + esc(P.cita.lugar) : ''}${P.cita.sinHora ? '<p class="nota">⚠️ No sé la hora: ponla en «Editar» antes de añadirla al calendario (si no, irá a las 09:00).</p>' : ''}
     <p class="nota">${avisarCita ? '<b>Paso que falta:</b> añade el aviso a tu calendario para que el móvil te lo recuerde.' : 'Añádela al calendario para que el móvil te avise.'}</p>
     <div class="fila"><button class="btn p" id="vIcs">📅 Calendario del iPhone</button><a class="btn" id="vGcal" target="_blank" rel="noopener noreferrer">Google Calendar</a></div></div>`
-    : P.citaPendiente && P.datos ? '<div class="aviso">🩺 No he encontrado el día de la cita en el papel. Ponlo en «Editar» para que pueda avisarte.</div>' : '';
+    : P.citaPendiente && P.datos ? '<div class="aviso">🩺 Confirma el día y la hora de la cita en «Editar» antes de añadirla al calendario.</div>' : '';
   if (P.cita) { $('#vIcs').onclick = () => compartirIcs(P); $('#vGcal').href = enlaceGoogle(P); }
   $('#vPaginas').innerHTML = '';
   if (P.pdf) { const u = URL.createObjectURL(P.pdf); $('#vPaginas').innerHTML = `<p><a class="btn" href="${u}" target="_blank" rel="noopener">Abrir el PDF a pantalla completa</a></p><iframe class="pdfvista" src="${u}" title="PDF"></iframe>`; }

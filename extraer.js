@@ -1,16 +1,93 @@
 'use strict';
 /* Lectura del texto (OCR) DENTRO del móvil y extracción de datos útiles. Nada sale del dispositivo. */
 const Lector = {
-  worker: null,
+  worker: null, preparando: null, cola: Promise.resolve(),
   async preparar() {
     if (this.worker) return this.worker;
-    if (!window.Tesseract) await new Promise((ok, mal) => { const s = document.createElement('script'); s.src = 'ocr/tesseract.min.js'; s.onload = ok; s.onerror = () => mal(new Error('No se pudo cargar el lector')); document.head.appendChild(s); });
-    const base = new URL('ocr/', location.href).href;
-    this.worker = await Tesseract.createWorker('spa', 1, { workerPath: base + 'worker.min.js', corePath: base, langPath: base, gzip: true, workerBlobURL: false });
-    return this.worker;
+    if (!this.preparando) this.preparando = (async () => {
+      if (!window.Tesseract) await new Promise((ok, mal) => { const s = document.createElement('script'); s.src = 'ocr/tesseract.min.js'; s.onload = ok; s.onerror = () => { s.remove(); mal(new Error('No se pudo cargar el lector')); }; document.head.appendChild(s); });
+      const base = new URL('ocr/', location.href).href;
+      this.worker = await Tesseract.createWorker('spa', 1, { workerPath: base + 'worker.min.js', corePath: base, langPath: base, gzip: true, workerBlobURL: false });
+      return this.worker;
+    })().finally(() => { this.preparando = null; });
+    return this.preparando;
   },
-  async leer(canvasOBlob) { const w = await this.preparar(); const r = await w.recognize(canvasOBlob); return r.data.text || ''; },
+  // Un único trabajador: evita solapar dos reconocimientos al importar varios papeles.
+  leer(imagen) {
+    const trabajo = this.cola.then(async () => {
+      const w = await this.preparar();
+      try {
+        const reconocer = async c => {
+          const r = await w.recognize(c);
+          return { texto: (r.data.text || '').trim(), confianza: Number(r.data.confidence) || 0 };
+        };
+        let mejor = await reconocer(imagen);
+        // Solo repetir si la lectura es dudosa. No modificar la foto original.
+        if (mejor.confianza < 75 || !mejor.texto) {
+          const probar = async c => { const r = await reconocer(c); if (r.texto && (!mejor.texto || r.confianza > mejor.confianza + 3)) mejor = r; };
+          if (typeof filtroDocumento === 'function') { const c = filtroDocumento(imagen); try { await probar(c); } finally { c.width = c.height = 0; } }
+          if (mejor.confianza < 75 || !mejor.texto) for (const ang of [90, 270, 180]) {
+            const c = document.createElement('canvas'), cuarto = ang !== 180;
+            c.width = cuarto ? imagen.height : imagen.width; c.height = cuarto ? imagen.width : imagen.height;
+            const x = c.getContext('2d'); x.translate(c.width / 2, c.height / 2); x.rotate(ang * Math.PI / 180); x.drawImage(imagen, -imagen.width / 2, -imagen.height / 2);
+            try { await probar(c); } finally { c.width = c.height = 0; }
+            if (mejor.confianza >= 85 && mejor.texto) break;
+          }
+        }
+        return mejor;
+      } catch (e) {
+        this.worker = null; await w.terminate().catch(() => {}); throw e;
+      }
+    });
+    this.cola = trabajo.catch(() => {});
+    return trabajo;
+  },
 };
+
+const MAX_PAGINAS_LECTURA = 60, MAX_TEXTO_LECTURA = 250000;
+// Lee cada página por separado, sin sumar una capa digital y su OCR dos veces.
+function textoDigitalDe(items) {
+  let texto = '';
+  for (const it of items) {
+    if (typeof it.str !== 'string') continue;
+    texto += it.str + (it.hasEOL ? '\n' : ' ');
+  }
+  return texto.trim();
+}
+function textoDigitalUtil(texto) {
+  // Una fecha, un número de página o una marca de agua solos no bastan.
+  return (texto.match(/[\p{L}\p{N}]/gu) || []).length >= 35 && (texto.match(/\p{L}{3,}/gu) || []).length >= 5;
+}
+async function leerPaginasPdf(pdf, { renderizar, reconocer, tieneImagen = async () => false, progreso = () => {} }) {
+  const partes = [], dudosas = []; let miniatura = null;
+  const total = pdf.numPages, limite = Math.min(total, MAX_PAGINAS_LECTURA);
+  for (let i = 1; i <= limite; i++) {
+    progreso(i, total);
+    let pagina, lienzo;
+    try {
+      pagina = await pdf.getPage(i);
+      let digital = '';
+      try { digital = textoDigitalDe((await pagina.getTextContent()).items); } catch (e) { /* capa dañada: intentar OCR */ }
+      let texto = digital;
+      const requiereOCR = !textoDigitalUtil(digital) || await tieneImagen(pagina).catch(() => true);
+      if (i === 1 || requiereOCR) {
+        try { const r = await renderizar(pagina, i === 1);
+          lienzo = r.canvas; if (r.miniatura) miniatura = r.miniatura;
+        } catch (e) { if (requiereOCR) dudosas.push(i); }
+      }
+      if (requiereOCR && lienzo) {
+        let r; try { r = await reconocer(lienzo); } catch (e) { r = { texto: '', confianza: 0 }; }
+        if (r.texto && r.confianza >= 60 && (!digital || r.texto.length > digital.length * 1.15)) texto = r.texto; // sustituye, no duplica
+        else if (!digital && r.texto) texto = r.texto;
+        if (!r.texto || r.confianza < 75) dudosas.push(i);
+      }
+      if (!texto) { if (!dudosas.includes(i)) dudosas.push(i); }
+      partes.push(texto);
+    } catch (e) { dudosas.push(i); partes.push(''); }
+    finally { if (lienzo) lienzo.width = lienzo.height = 0; pagina?.cleanup?.(); }
+  }
+  return { texto: partes.join('\n\n'), miniatura, total, leidas: limite, dudosas };
+}
 
 const MESES = { enero: 1, febrero: 2, marzo: 3, abril: 4, mayo: 5, junio: 6, julio: 7, agosto: 8, septiembre: 9, setiembre: 9, octubre: 10, noviembre: 11, diciembre: 12,
   ene: 1, feb: 2, mar: 3, abr: 4, may: 5, jun: 6, jul: 7, ago: 8, sep: 9, sept: 9, oct: 10, nov: 11, dic: 12 };
@@ -34,7 +111,7 @@ function fechasEn(texto, hoy) {
   hoy = hoy || new Date().toISOString().slice(0, 10);
   const anio = a => (+a < 100 ? 2000 + +a : +a);
   // 12/01/2027 · 12-1-27 · 12.01.2027 · 12 / 01 / 2027 · 12,01,2027
-  const re1 = /(?<!\d)(\d{1,2})\s?([\/\-.,])\s?(\d{1,2})\s?\2\s?(\d{4}|\d{2})(?!\d)/g;
+  const re1 = /(?<!\d)(\d{1,2})[ \t]*([\/\-.,])[ \t]*(\d{1,2})[ \t]*\2[ \t]*(\d{4}|\d{2})(?!\d)/g;
   while ((m = re1.exec(t))) out.push({ iso: iso(anio(m[4]), +m[3], +m[1]), pos: m.index, len: m[0].length });
   // 12 01 2027 (casillas separadas): solo si justo antes pone fecha, día o cita
   const re3 = /(?:fecha|dia|cita)[^\n\d]{0,15}(\d{1,2}) (\d{1,2}) (20\d{2})(?!\d)/g;
@@ -43,7 +120,7 @@ function fechasEn(texto, hoy) {
   const re0 = /(?<!\d)(20\d{2}|19\d{2})[\/\-.](\d{1,2})[\/\-.](\d{1,2})(?!\d)/g;
   while ((m = re0.exec(t))) out.push({ iso: iso(+m[1], +m[2], +m[3]), pos: m.index, len: m[0].length });
   // 12 de enero de 2027 · 12-ENE-2027 · 12 ene. 27 · 12/ene/2027
-  const re2 = new RegExp(`(?<!\\d)(\\d{1,2})\\s*(?:de\\s+|[\\/\\-.]\\s*)?(${NOMBRES_MES})\\.?\\s*(?:(?:\\s*,\\s*|\\s+de\\s+|\\s+del\\s+|\\s+)(\\d{4})|[\\/\\-.]\\s*(\\d{4}|\\d{2}))?(?![\\d])`, 'g');
+  const re2 = new RegExp(`(?<!\\d)(\\d{1,2})[ \\t]*(?:de[ \\t]+|[\\/\\-.][ \\t]*)?(${NOMBRES_MES})\\b\\.?(?:(?:[ \\t]*[,\\/\\-.][ \\t]*|[ \\t]+(?:de[l]?[ \\t]+)?)(\\d{4}|\\d{2})(?![\\d:h.]))?`, 'g');
   while ((m = re2.exec(t))) {
     if (!MESES[m[2]] || (m[2].length <= 4 && !/^\d{1,2}\s*(de\s+|[\/\-.]\s*)?[a-z]{3,4}\b/.test(m[0]))) continue;
     const y = m[3] || m[4]; let a = y ? anio(y) : null;
@@ -109,19 +186,20 @@ function extraerDatos(texto, hoyFijo) {
   const t = sinTildes(arreglarDigitos(String(texto || ''))), datos = {};
   const hoy = hoyFijo || new Date().toLocaleDateString('sv-SE'), fechas = fechasEn(texto, hoy);
   // Fechas que NO son la cita: emisión, impresión, nacimiento, solicitud…
-  const noCita = /(emision|emitid|impres|imprim|nacimiento|f\.?\s?nac|solicitud|solicitad|peticion|registro|expedicion|firmad|generad|fecha del informe|fecha de alta|fecha de ingreso|caducidad|caduca|valid[ao]|validez|dispensacion|vencimiento)[^\n\d]{0,25}$/;
+  const noCita = /(emision|emitid|impres|imprim|nacimiento|f\.?\s?nac|solicitud|solicitad|peticion|registro|expedicion|firmad|generad|fecha del informe|fecha de alta|fecha de ingreso|caducidad|caduca|valid[ao]|validez|dispensacion|vencimiento)[^\d\n]{0,25}(?:\n[ \t]*)?$/;
   const utiles = fechas.filter(f => !noCita.test(t.slice(Math.max(0, f.pos - 45), f.pos)));
   // Próxima revisión / cita: fecha cerca de esas palabras
+  const contextoCita = t.replace(/\bsin cita previa\b/g, '               ');
   const claves = /\b(proxima revision|proxima cita|fecha (?:de (?:la )?)?cita|fecha programada|fecha prevista|dia de (?:la )?cita|dia y hora|nueva cita|revision|control|cita|citad[oa]|acudir|presentarse|volver a consulta|seguimiento|programad[oa]|f\.\s?cita)/g; let m;
-  while ((m = claves.exec(t))) { const f = utiles.find(f => f.iso >= hoy && f.pos >= m.index && f.pos - m.index < 120); if (f) { datos.proxima = f.iso; datos._pos = f.pos; break; } }
+  while ((m = claves.exec(contextoCita))) { const f = utiles.find(f => f.iso >= hoy && f.pos >= m.index && f.pos - m.index < 120); if (f) { datos.proxima = f.iso; datos._pos = f.pos; break; } }
   // Órdenes y citaciones sin palabra clave clara: la primera fecha futura
-  if (!datos.proxima && /citacion|cita previa|orden|volante|programacion|consulta externa|ha sido citad/.test(t)) {
+  if (!datos.proxima && /citacion|cita previa|orden de clinica|volante de cita|programacion|consulta externa|ha sido citad/.test(contextoCita)) {
     const f = utiles.filter(f => f.iso > hoy).sort((a, b) => a.iso.localeCompare(b.iso))[0]; if (f) { datos.proxima = f.iso; datos._pos = f.pos; }
   }
   // Sin ninguna palabra clave: una fecha futura con la hora justo al lado también es una cita
   let sinFechas = t; for (const f of fechas) sinFechas = sinFechas.slice(0, f.pos) + ' '.repeat(f.len) + sinFechas.slice(f.pos + f.len); // «12.01.27» no es la 01:27
   const horas = horasEn(sinFechas).filter(h => !/(llegada|impres|imprim|emitid|emision|registro|presentarse)[^\n]{0,25}$/.test(sinFechas.slice(Math.max(0, h.pos - 45), h.pos)));
-  if (!datos.proxima) { const f = utiles.find(f => f.iso > hoy && horas.some(h => h.pos > f.pos && h.pos - f.pos - f.len < 20)); if (f) { datos.proxima = f.iso; datos._pos = f.pos; } }
+  if (!datos.proxima && !/factura|nomina|poliza|contrato|dispensacion|receta|vencimiento/.test(t)) { const f = utiles.find(f => f.iso > hoy && horas.some(h => h.pos > f.pos && h.pos - f.pos - f.len < 20)); if (f) { datos.proxima = f.iso; datos._pos = f.pos; } }
   if (datos.proxima) { // hora: la más cercana a la fecha de la cita, o la que va tras «hora»
     const lejos = h => h.pos >= datos._pos ? h.pos - datos._pos : (datos._pos - h.pos) + 40, cerca = horas.filter(h => Math.abs(h.pos - datos._pos) < 140).sort((a, b) => lejos(a) - lejos(b))[0];
     const conPalabra = /(?:hora[^0-9\n]{0,25}|a las\s*)([01]?\d|2[0-3])\s?[:.h]\s?([0-5]\d)/.exec(sinFechas);
@@ -129,10 +207,10 @@ function extraerDatos(texto, hoyFijo) {
   }
   delete datos._pos;
   if (!datos.proxima) { const r = /revision\s+en\s+(\d{1,2}|un|una|dos|tres|seis)\s+(mes|meses|semana|semanas|ano|anos)/.exec(t); if (r) datos.proximaTexto = r[0]; }
-  const pasadas = fechas.filter(f => f.iso <= hoy && f.iso !== datos.proxima && !/(nacimiento|f\.?\s?nac)[^\n]{0,25}$/.test(t.slice(Math.max(0, f.pos - 45), f.pos)));
+  const pasadas = fechas.filter(f => f.iso <= hoy && f.iso !== datos.proxima && !/(nacimiento|f\.?\s?nac)[^\n\d]{0,25}(?:\n[ \t]*)?$/.test(t.slice(Math.max(0, f.pos - 45), f.pos)));
   if (pasadas.length) datos.fecha = pasadas.map(f => f.iso).sort().pop();
   datos.especialidad = ESPECIALIDADES.find(e => t.includes(sinTildes(e))) || '';
-  datos.tipo = (TIPOS.find(([, re]) => re.test(t)) || [''])[0];
+  datos.tipo = (TIPOS.find(([, re]) => re.test(contextoCita)) || [''])[0];
   datos.medico = medicoEn(texto) || '';
   datos.centro = centroEn(texto);
   return datos;

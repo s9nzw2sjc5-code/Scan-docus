@@ -1,0 +1,27 @@
+name: Pruebas de Papeles
+on:
+  pull_request:
+    branches: [claude/project-thread-cza3zk]
+permissions:
+  contents: read
+jobs:
+  pruebas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-save --no-package-lock playwright@1.62.1
+      - run: npx playwright install --with-deps ${{ matrix.browser }}
+      - run: node tests/fechas.cjs && node tests/lectura.cjs
+      - run: node tests/app.cjs
+        if: matrix.browser == 'chromium'
+      - run: node tests/lectura-browser.cjs
+        env:
+          PAPELES_BROWSER: ${{ matrix.browser }}
